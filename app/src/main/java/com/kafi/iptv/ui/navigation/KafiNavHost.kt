@@ -1,6 +1,7 @@
 package com.kafi.iptv.ui.navigation
 
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -34,6 +35,7 @@ import com.kafi.iptv.ui.testing.TesterScreen
 import com.kafi.iptv.ui.testing.TestingCenterScreen
 import com.kafi.iptv.ui.theme.KafiTheme
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun KafiAppRoot() {
     val container = LocalContext.current.appContainer()

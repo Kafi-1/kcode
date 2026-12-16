@@ -368,11 +368,12 @@ fun SettingsScreen(
 
             item { SectionHeader(stringResource(R.string.settings_playlist)) }
             item {
+                val refreshMsg = stringResource(R.string.refresh_scheduled)
                 Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     OutlinedButton(
                         onClick = {
                             AutoUpdateScheduler.refreshAllNow(context)
-                            vm.notify(stringResource(R.string.refresh_scheduled))
+                            vm.notify(refreshMsg)
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {

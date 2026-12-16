@@ -79,7 +79,7 @@ class AuthRepository(private val context: Context) {
             .requestEmail()
             .build()
         val client = GoogleSignIn.getClient(activity, options)
-        val account = client.signIn().await()
+        val account = client.silentSignIn().await()
         val idToken = account?.idToken ?: error("Google sign-in returned no ID token")
         val credential = GoogleAuthProvider.getCredential(idToken, null)
         val user = auth!!.currentUser

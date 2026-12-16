@@ -101,7 +101,7 @@ fun DirectUrlTesterScreen(onBack: () -> Unit) {
             for (i in 0 until g.length) {
                 if (!g.isTrackSupported(i)) continue
                 types.add(
-                    when (g.getTrackType()) {
+                    when (g.mediaTrackGroup.type) {
                         C.TRACK_TYPE_VIDEO -> "Video"
                         C.TRACK_TYPE_AUDIO -> "Audio"
                         C.TRACK_TYPE_TEXT -> "Subtitles"
