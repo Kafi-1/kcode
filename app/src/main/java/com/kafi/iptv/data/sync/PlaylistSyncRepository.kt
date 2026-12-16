@@ -15,7 +15,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.tasks.await
 
 /**
- * Mirrors user data to `users/{uid}/**` in Firestore for cloud backup/restore.
+ * Mirrors user data to `users/{uid}/...` in Firestore for cloud backup/restore.
  *
  * Secrets (Xtream passwords, MAC addresses) stored in the vault are **never**
  * uploaded — only non-secret channel/playlist fields and test history. The
