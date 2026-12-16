@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "871463061894",
+    "project_id": "k-code-a715f",
+    "storage_bucket": "k-code-a715f.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:871463061894:android:026a5cac851d2fa7a7c407",
+        "android_client_info": {
+          "package_name": "com.kcode.kafi.dev.bd.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCLIndF9hpfEyOrDetg5Cd1Pf2YpCZNbPE"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

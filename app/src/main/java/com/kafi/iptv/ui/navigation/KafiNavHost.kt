@@ -1,0 +1,186 @@
+package com.kafi.iptv.ui.navigation
+
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Scaffold
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.first
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.kafi.iptv.data.prefs.AppSettings
+import com.kafi.iptv.di.appContainer
+import com.kafi.iptv.ui.builder.PlaylistBuilderDetailScreen
+import com.kafi.iptv.ui.builder.PlaylistBuilderScreen
+import com.kafi.iptv.ui.editor.EditorHomeScreen
+import com.kafi.iptv.ui.editor.EditorScreen
+import com.kafi.iptv.ui.favorites.FavoritesScreen
+import com.kafi.iptv.ui.home.HomeScreen
+import com.kafi.iptv.ui.player.PlayerScreen
+import com.kafi.iptv.ui.playlists.AddPlaylistScreen
+import com.kafi.iptv.ui.playlists.PlaylistDetailScreen
+import com.kafi.iptv.ui.profile.ProfileScreen
+import com.kafi.iptv.ui.search.SearchScreen
+import com.kafi.iptv.ui.settings.SettingsScreen
+import com.kafi.iptv.ui.testing.DirectUrlTesterScreen
+import com.kafi.iptv.ui.testing.TesterScreen
+import com.kafi.iptv.ui.testing.TestingCenterScreen
+import com.kafi.iptv.ui.theme.KafiTheme
+
+@Composable
+fun KafiAppRoot() {
+    val container = LocalContext.current.appContainer()
+    val settings by container.settingsRepository.settings
+        .collectAsStateWithLifecycle(initialValue = AppSettings())
+
+    KafiTheme(themeMode = settings.themeMode) {
+        val navController = rememberNavController()
+        val backStackEntry by navController.currentBackStackEntryAsState()
+        val currentRoute = backStackEntry?.destination?.route
+
+        LaunchedEffect(settings.autoBackup) {
+            if (settings.autoBackup) {
+                runCatching {
+                    val history = container.testHistoryStore.history.first()
+                    container.playlistSyncRepository.backupAll(history)
+                }
+            }
+        }
+
+        fun openPlayer(channelId: Long, playlistId: Long) {
+            navController.navigate(Routes.player(channelId, playlistId))
+        }
+
+        Scaffold(
+            bottomBar = {
+                if (currentRoute in Routes.topLevelRoutes) KafiBottomBar(navController)
+            }
+        ) { inner ->
+            NavHost(
+                navController = navController,
+                startDestination = Routes.HOME,
+                modifier = Modifier.padding(inner)
+            ) {
+                composable(Routes.HOME) {
+                    HomeScreen(
+                        onOpenSearch = { navController.navigate(Routes.SEARCH) },
+                        onOpenFavorites = { navController.navigate(Routes.FAVORITES) },
+                        onOpenPlaylist = { navController.navigate(Routes.playlistDetail(it)) },
+                        onAddPlaylist = { navController.navigate(Routes.ADD_PLAYLIST) },
+                        onOpenEditor = { navController.navigate(Routes.editor(it)) },
+                        onPlay = ::openPlayer
+                    )
+                }
+                composable(Routes.EDITOR_HOME) {
+                    EditorHomeScreen(
+                        onAddPlaylist = { navController.navigate(Routes.ADD_PLAYLIST) },
+                        onOpenEditor = { navController.navigate(Routes.editor(it)) }
+                    )
+                }
+                composable(Routes.BUILDER) {
+                    PlaylistBuilderScreen(
+                        onOpenBuilder = { navController.navigate(Routes.builderDetail(it)) }
+                    )
+                }
+                composable(
+                    Routes.BUILDER_DETAIL,
+                    arguments = listOf(navArgument(Routes.ARG_PLAYLIST_ID) { type = NavType.LongType })
+                ) { entry ->
+                    val id = entry.arguments?.getLong(Routes.ARG_PLAYLIST_ID) ?: return@composable
+                    PlaylistBuilderDetailScreen(
+                        playlistId = id,
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+                composable(Routes.FAVORITES) {
+                    FavoritesScreen(onPlay = ::openPlayer)
+                }
+                composable(Routes.SETTINGS) {
+                    SettingsScreen(
+                        onOpenTesting = { navController.navigate(Routes.TESTING) },
+                        onOpenProfile = { navController.navigate(Routes.PROFILE) }
+                    )
+                }
+                composable(Routes.PROFILE) {
+                    ProfileScreen(onBack = { navController.popBackStack() })
+                }
+                composable(Routes.TESTING) {
+                    TestingCenterScreen(
+                        onOpenTester = { navController.navigate(Routes.tester(it)) },
+                        onOpenDirect = { navController.navigate(Routes.DIRECT_TESTER) }
+                    )
+                }
+                composable(
+                    Routes.TESTER,
+                    arguments = listOf(navArgument(Routes.ARG_TESTER_KIND) { type = NavType.StringType })
+                ) { entry ->
+                    val kind = entry.arguments?.getString(Routes.ARG_TESTER_KIND) ?: return@composable
+                    TesterScreen(kind = kind, onBack = { navController.popBackStack() })
+                }
+                composable(Routes.DIRECT_TESTER) {
+                    DirectUrlTesterScreen(onBack = { navController.popBackStack() })
+                }
+                composable(Routes.ADD_PLAYLIST) {
+                    AddPlaylistScreen(
+                        onBack = { navController.popBackStack() },
+                        onCreated = { navController.popBackStack() }
+                    )
+                }
+                composable(Routes.SEARCH) {
+                    SearchScreen(
+                        onBack = { navController.popBackStack() },
+                        onPlay = ::openPlayer
+                    )
+                }
+                composable(
+                    Routes.PLAYLIST_DETAIL,
+                    arguments = listOf(navArgument(Routes.ARG_PLAYLIST_ID) { type = NavType.LongType })
+                ) { entry ->
+                    val id = entry.arguments?.getLong(Routes.ARG_PLAYLIST_ID) ?: return@composable
+                    PlaylistDetailScreen(
+                        playlistId = id,
+                        onBack = { navController.popBackStack() },
+                        onOpenEditor = { navController.navigate(Routes.editor(it)) },
+                        onPlay = ::openPlayer,
+                        onDeleted = { navController.popBackStack() }
+                    )
+                }
+                composable(
+                    Routes.EDITOR,
+                    arguments = listOf(navArgument(Routes.ARG_PLAYLIST_ID) { type = NavType.LongType })
+                ) { entry ->
+                    val id = entry.arguments?.getLong(Routes.ARG_PLAYLIST_ID) ?: return@composable
+                    EditorScreen(
+                        playlistId = id,
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+                composable(
+                    Routes.PLAYER,
+                    arguments = listOf(
+                        navArgument(Routes.ARG_CHANNEL_ID) { type = NavType.LongType },
+                        navArgument(Routes.ARG_PLAYLIST_ID) {
+                            type = NavType.LongType
+                            defaultValue = -1L
+                        }
+                    )
+                ) { entry ->
+                    val channelId = entry.arguments?.getLong(Routes.ARG_CHANNEL_ID) ?: return@composable
+                    val playlistId = entry.arguments?.getLong(Routes.ARG_PLAYLIST_ID) ?: -1L
+                    PlayerScreen(
+                        channelId = channelId,
+                        playlistId = playlistId,
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,1066 @@
+Build a Production-Ready Native Android IPTV Player & M3U Editor
+
+You are an expert Android engineer. Build a complete, production-quality native Android IPTV application from scratch.
+
+Do NOT build a web app, WebView app, React Native app, Flutter app, or hybrid app.
+
+The application must be a real native Android application written in Kotlin and should work smoothly on Android phones, tablets, and Android TV where practical.
+
+The app should combine:
+
+1. IPTV Player
+2. M3U/M3U8 Playlist Manager
+3. Full M3U Editor
+4. Xtream Codes API importer
+5. EPG/XMLTV support
+6. Favorites
+7. Recently Watched
+8. Search
+9. Custom Playlists
+10. Advanced player settings
+
+The UI should be inspired by the screenshots provided in this conversation.
+
+Use a premium dark IPTV interface:
+
+- Almost-black background
+- Purple/violet primary accent
+- Rounded cards
+- Clean typography
+- Minimal but modern interface
+- Smooth animations
+- Large touch targets
+- Responsive layouts
+- Proper Android navigation
+- No unnecessary visual clutter
+
+Do not blindly copy another application's branding, assets, or proprietary UI. Create an original implementation with a similar functional concept and visual direction.
+
+---
+
+1. TECH STACK
+
+Use:
+
+- Kotlin
+- Android Studio compatible Gradle project
+- Jetpack Compose OR modern XML architecture, but prefer Jetpack Compose for the UI
+- AndroidX
+- Material 3
+- Media3 ExoPlayer for playback
+- Room for local database
+- Kotlin Coroutines
+- Kotlin Flow
+- ViewModel
+- Repository pattern
+- Navigation Compose
+- WorkManager for background playlist refresh
+- DataStore for application preferences
+
+Minimum Android version should be reasonable for modern Android devices, preferably Android 7.0+ unless a dependency requires otherwise.
+
+Target the latest stable Android SDK available in the build environment.
+
+Use a clean architecture.
+
+Suggested structure:
+
+app/
+├── data/
+├── database/
+├── model/
+├── repository/
+├── network/
+├── parser/
+├── player/
+├── ui/
+│   ├── home/
+│   ├── playlists/
+│   ├── editor/
+│   ├── player/
+│   ├── favorites/
+│   ├── settings/
+│   └── components/
+├── navigation/
+└── utils/
+
+Keep the project modular and maintainable.
+
+---
+
+2. MAIN APP NAVIGATION
+
+Create a bottom navigation/navigation structure similar to:
+
+Home
+Playlists
+Editor
+Favorites
+Settings
+
+For Android TV, provide appropriate D-pad/remote navigation.
+
+Main screens:
+
+- Home
+- Add Playlist
+- Playlist Details
+- M3U Editor
+- Channel Details
+- IPTV Player
+- Favorites
+- Recently Watched
+- EPG
+- Search
+- Settings
+
+---
+
+3. HOME SCREEN
+
+Create a premium IPTV home screen.
+
+Sections:
+
+Continue Watching
+
+Show recently watched channels.
+
+Favorites
+
+Show favorite channels.
+
+Live TV
+
+Show playlist categories.
+
+Example:
+
+Bangladesh
+Entertainment
+Sports
+News
+Movies
+Kids
+Music
+International
+
+Channel cards should show:
+
+- Channel logo
+- Channel name
+- Resolution if available
+- Category
+- Live indicator where appropriate
+
+Support both:
+
+- Grid view
+- List view
+
+Allow the user to switch between them.
+
+---
+
+4. PLAYLIST MANAGER
+
+The Playlists screen must support multiple playlists.
+
+Each playlist should show:
+
+- Playlist name
+- Playlist type
+- Channel count
+- Last updated
+- Source
+- Refresh button
+- Edit button
+- Delete button
+- Enable/disable
+- Overflow menu
+
+Supported playlist sources:
+
+A. Local File
+
+Allow importing:
+
+- .m3u
+- .m3u8
+- .json
+
+Use Android Storage Access Framework.
+
+The app should support:
+
+"Open with" / share intent for M3U files where practical.
+
+B. M3U URL
+
+Allow:
+
+Playlist Name
+
+M3U / JSON URL
+
+[Paste]
+
+[Import Playlist]
+
+C. Xtream API
+
+Fields:
+
+Playlist Name
+Server URL
+Username
+Password
+
+Checkbox:
+
+[✓] Xtream API Login
+
+Import:
+
+- Live categories
+- Live streams
+- Stream IDs
+- Channel names
+- Logos
+- EPG information where available
+
+Do not expose credentials in logs.
+
+Store sensitive credentials securely where practical.
+
+---
+
+5. M3U PARSER
+
+Implement a robust M3U parser.
+
+Support common attributes such as:
+
+#EXTM3U
+
+#EXTINF
+
+tvg-id
+tvg-name
+tvg-logo
+group-title
+group-logo
+tvg-language
+tvg-country
+tvg-chno
+
+Also support:
+
+- HTTP URLs
+- HTTPS URLs
+- HLS .m3u8 URLs
+- MPEG-TS streams
+
+Parser must tolerate malformed lines without crashing the application.
+
+Invalid channels should be reported rather than crashing the entire import.
+
+For large playlists, parsing must happen off the main thread.
+
+Use Coroutines.
+
+Show import progress for large playlists.
+
+Example:
+
+"Importing 2,430 channels..."
+
+---
+
+6. M3U EDITOR — CORE FEATURE
+
+The M3U Editor is one of the most important features.
+
+After importing a playlist, the user must be able to edit it.
+
+Editor screen:
+
+Search bar
+
+Filter
+
+Select All
+
+Multi-select
+
+Channel list
+
+Each channel:
+
+Logo
+Name
+Group
+Resolution
+Edit button
+
+Allow editing:
+
+- Channel name
+- Stream URL
+- Logo URL
+- Group/category
+- TVG ID
+- TVG name
+- TVG country
+- TVG language
+- Channel number
+- Extra M3U attributes
+
+Actions:
+
+- Delete channel
+- Duplicate channel
+- Move channel
+- Rename channel
+- Change category
+- Hide channel
+- Enable/disable channel
+- Reorder channel
+
+Bulk actions:
+
+- Delete selected
+- Move selected
+- Change category
+- Hide selected
+- Enable selected
+
+Add Channel:
+
+Channel name
+Stream URL
+Logo URL
+Category
+TVG ID
+TVG name
+
+Save Channel.
+
+---
+
+7. CUSTOM PLAYLIST CREATOR
+
+Allow the user to create an empty playlist.
+
+Flow:
+
+Create Playlist
+
+Playlist Name
+
+Create
+
+Then:
+
++ Add Channel
+
+The user can manually create channels.
+
+Allow channels from other imported playlists to be copied into a custom playlist.
+
+This should allow users to build their own personalized M3U playlist.
+
+---
+
+8. EXPORT M3U
+
+Allow exporting playlists.
+
+Options:
+
+Export M3U
+Export JSON
+
+Allow:
+
+- Export entire playlist
+- Export selected channels
+- Export custom playlist
+
+Use Android Storage Access Framework to save the file.
+
+Do not require unnecessary storage permissions.
+
+---
+
+9. IPTV PLAYER
+
+Use AndroidX Media3 ExoPlayer.
+
+Player requirements:
+
+- HLS
+- HTTP
+- HTTPS
+- MPEG-TS where supported
+- Hardware acceleration where supported
+- Decoder fallback where possible
+- Fullscreen
+- Landscape mode
+- Picture-in-Picture
+- Play/pause
+- Seek where supported
+- Volume
+- Brightness gesture
+- Aspect ratio
+- Audio track selection
+- Subtitle selection
+- Playback speed where appropriate
+- Previous channel
+- Next channel
+- Channel list overlay
+- Favorite button
+- Reconnect button
+
+Player controls should disappear automatically.
+
+Support:
+
+Tap = show controls
+
+Double tap = fullscreen/playback action where appropriate
+
+Swipe left/right = channel navigation where practical
+
+Swipe up/down = volume/brightness depending on orientation.
+
+Do not make gestures conflict with Android system navigation.
+
+---
+
+10. STREAM ERROR HANDLING
+
+This is extremely important.
+
+Never crash when a channel fails.
+
+Handle:
+
+- HTTP errors
+- Timeout
+- Invalid URL
+- Connection reset
+- Unsupported format
+- Decoder error
+- Empty stream
+- Stream offline
+
+Show:
+
+"Unable to play this channel"
+
+Buttons:
+
+Retry
+Previous Channel
+Next Channel
+
+Implement controlled retry logic.
+
+Do not create infinite retry loops.
+
+---
+
+11. CUSTOM HTTP HEADERS
+
+For channels that require supported HTTP request headers, allow optional configuration.
+
+Possible fields:
+
+User-Agent
+Referer
+
+Store these per channel when applicable.
+
+Do not hardcode headers globally.
+
+Do not implement mechanisms intended to bypass DRM, authentication, geo-restrictions, or access controls.
+
+---
+
+12. FAVORITES
+
+Allow:
+
+Add to Favorites
+Remove from Favorites
+
+Create a dedicated Favorites screen.
+
+Favorites should remain available even when the source playlist is refreshed, using stable identifiers where possible.
+
+---
+
+13. RECENTLY WATCHED
+
+Track recently watched channels.
+
+Store:
+
+Channel ID
+Channel name
+Logo
+Playlist
+Last watched time
+
+Show most recently watched channels first.
+
+Limit the history to a reasonable configurable number.
+
+---
+
+14. SEARCH
+
+Global channel search.
+
+Search by:
+
+- Channel name
+- Category
+- Playlist
+- TVG ID
+
+Search should be fast even with thousands of channels.
+
+Use database queries/filtering rather than loading huge lists into the UI unnecessarily.
+
+---
+
+15. EPG / XMLTV
+
+Support EPG where playlist information provides an EPG source.
+
+Support XMLTV-style EPG data where practical.
+
+Display:
+
+Current program
+Next program
+Program title
+Start time
+End time
+Description
+
+Create an EPG screen.
+
+Channel player should optionally display current program information.
+
+EPG loading must happen asynchronously.
+
+---
+
+16. CHANNEL DETAILS
+
+When a user opens a channel details screen, show:
+
+Channel logo
+Channel name
+Resolution
+Category
+Playlist name
+
+Buttons:
+
+Play
+Favorite
+Edit
+Copy Link
+Share
+
+Also show:
+
+Stream URL
+
+But truncate very long URLs visually.
+
+Add:
+
+"Show full URL"
+
+if needed.
+
+---
+
+17. SHARE
+
+Support Android sharing for:
+
+- Channel information
+- Channel URL
+- Playlist file
+
+Do not expose sensitive Xtream credentials through sharing.
+
+---
+
+18. SETTINGS
+
+Create a proper settings screen.
+
+Sections:
+
+Player
+
+- Auto Play
+- Hardware Decoder
+- Auto Reconnect
+- Buffer Configuration
+- Remember Last Channel
+- Picture-in-Picture
+
+Appearance
+
+- Dark mode
+- Light mode
+- System mode
+- Grid/List
+- Channel logo size
+
+Default should be dark mode.
+
+Playlist
+
+- Auto refresh
+- Refresh interval
+- Sort order
+- Show empty categories
+- Import behavior
+
+EPG
+
+- EPG refresh interval
+- Auto update
+
+Storage
+
+- Clear cache
+- Clear image cache
+- Clear history
+
+About
+
+- App version
+- Open source licenses if applicable
+- Privacy information
+
+---
+
+19. IMAGE CACHING
+
+Channel logos can be numerous.
+
+Use a proper image loading library such as Coil.
+
+Implement caching.
+
+Do not download the same logo repeatedly.
+
+Handle broken logo URLs gracefully.
+
+Show a placeholder when the logo fails.
+
+---
+
+20. DATABASE DESIGN
+
+Use Room.
+
+Create entities similar to:
+
+PlaylistEntity
+ChannelEntity
+CategoryEntity
+FavoriteEntity
+WatchHistoryEntity
+EpgProgramEntity
+
+Relationships should allow:
+
+Playlist -> Categories -> Channels
+
+Avoid storing massive playlist data as one giant JSON blob.
+
+Use indexed fields for:
+
+channel name
+playlist ID
+category ID
+favorite status
+last watched
+
+---
+
+21. LARGE PLAYLIST PERFORMANCE
+
+The application may receive playlists containing:
+
+1,000
+5,000
+10,000+
+channels.
+
+The UI must remain responsive.
+
+Requirements:
+
+- LazyColumn/LazyVerticalGrid
+- Pagination or efficient database queries where useful
+- Background parsing
+- Background database insertion
+- No blocking operations on main thread
+- Efficient image loading
+- Debounced search
+- Avoid unnecessary recompositions
+
+Test with a large mock playlist.
+
+---
+
+22. PLAYLIST REFRESH
+
+When a playlist is refreshed:
+
+Do not blindly duplicate channels.
+
+Attempt to match existing channels using stable identifiers such as:
+
+- tvg-id
+- stream URL
+- normalized channel name
+
+Preserve:
+
+- Favorites
+- User edits where appropriate
+- Watch history
+
+Show:
+
+"Playlist updated"
+
+with imported/added/removed counts.
+
+Example:
+
+Added: 25
+Updated: 132
+Removed: 4
+
+---
+
+23. UI DESIGN
+
+Use the provided screenshots as visual inspiration.
+
+Design language:
+
+Background:
+Very dark / near black
+
+Primary:
+Purple / violet
+
+Cards:
+Dark gray
+
+Borders:
+Subtle gray/purple
+
+Buttons:
+Rounded corners
+
+Primary CTA:
+Purple gradient or purple solid
+
+Typography:
+Clean modern Android typography
+
+Use consistent:
+
+8dp / 12dp / 16dp / 24dp spacing system.
+
+Avoid excessive animations.
+
+Animations should be subtle and fast.
+
+---
+
+24. ACCESSIBILITY
+
+Support:
+
+- Content descriptions
+- Large touch targets
+- Good contrast
+- Dynamic font scaling where possible
+- Keyboard navigation
+- Android TV D-pad navigation
+
+Do not rely only on color to communicate state.
+
+---
+
+25. ANDROID TV
+
+Where practical, support Android TV.
+
+TV requirements:
+
+- D-pad navigation
+- Focus states
+- Larger cards
+- Landscape layout
+- Player controls optimized for remote
+- Category navigation
+- Channel switching
+
+Phone UI and TV UI should adapt rather than simply stretching.
+
+---
+
+26. SECURITY
+
+Important:
+
+Never hardcode:
+
+- API credentials
+- IPTV usernames
+- IPTV passwords
+- Private tokens
+
+Do not log:
+
+- passwords
+- authorization headers
+- sensitive URLs containing credentials
+
+Use secure storage for sensitive settings where practical.
+
+Do not implement DRM bypassing or access-control circumvention.
+
+The application is a player/editor for user-provided or authorized IPTV content.
+
+---
+
+27. OFFLINE BEHAVIOR
+
+The app should retain playlist metadata locally.
+
+If a playlist source is temporarily unavailable:
+
+Keep the existing local playlist.
+
+Show:
+
+"Last updated: ..."
+
+Do not delete a working playlist just because refresh failed.
+
+---
+
+28. ERROR STATES
+
+Every major screen needs proper states:
+
+Loading
+Empty
+Error
+Success
+
+Examples:
+
+"No playlists yet"
+
+"Add your first playlist to get started."
+
+"Unable to import playlist."
+
+"Invalid M3U format."
+
+"Network connection unavailable."
+
+Do not leave blank screens.
+
+---
+
+29. SAMPLE DATA
+
+Create a safe local demo/sample playlist for development.
+
+Do NOT embed unauthorized or questionable IPTV streams.
+
+Use dummy/example channel URLs during development.
+
+The app must still compile and run without any external IPTV provider.
+
+---
+
+30. CODE QUALITY
+
+Follow:
+
+- SOLID principles
+- Clean architecture
+- MVVM
+- Repository pattern
+- Dependency injection where useful
+- Kotlin best practices
+
+Avoid:
+
+- God classes
+- Massive Activity files
+- Hardcoded UI strings
+- Hardcoded dimensions everywhere
+- Memory leaks
+- Blocking main thread
+- Unnecessary global variables
+
+Use string resources.
+
+Use theme resources.
+
+Create reusable components.
+
+---
+
+31. BUILD REQUIREMENTS
+
+The final project must:
+
+1. Compile successfully.
+2. Install on a real Android device.
+3. Launch without crashes.
+4. Have working navigation.
+5. Have functional playlist import.
+6. Have functional M3U parsing.
+7. Have functional database storage.
+8. Have functional M3U editing.
+9. Have functional playlist export.
+10. Have functional Media3 player integration.
+11. Have favorites.
+12. Have watch history.
+13. Have search.
+14. Have settings.
+
+Do not leave core features as TODO placeholders.
+
+If a feature cannot be fully implemented immediately, implement the correct architecture and clearly document the remaining limitation.
+
+---
+
+32. DEVELOPMENT PROCESS
+
+Work iteratively.
+
+First inspect the existing repository/project if one exists.
+
+Do not destroy existing working code without reason.
+
+Then:
+
+Phase 1:
+Create/repair Android project and architecture.
+
+Phase 2:
+Build database and models.
+
+Phase 3:
+Build M3U parser/import system.
+
+Phase 4:
+Build Playlist Manager.
+
+Phase 5:
+Build M3U Editor.
+
+Phase 6:
+Build Media3 IPTV Player.
+
+Phase 7:
+Build Favorites/History/Search.
+
+Phase 8:
+Build EPG.
+
+Phase 9:
+Build Settings.
+
+Phase 10:
+Polish UI and Android TV support.
+
+Phase 11:
+Run Gradle build.
+
+Phase 12:
+Fix all compilation errors.
+
+Phase 13:
+Run tests.
+
+Phase 14:
+Perform a final code review.
+
+---
+
+33. IMPORTANT CLAUDE CODE BEHAVIOR
+
+You are responsible for actually implementing the application.
+
+Do not simply tell me how to build it.
+
+Inspect the project files.
+
+Create and modify the necessary files.
+
+Run the appropriate Gradle commands.
+
+Fix compilation errors yourself.
+
+When an error occurs:
+
+1. Read the error.
+2. Identify the root cause.
+3. Fix it.
+4. Build again.
+5. Repeat until successful.
+
+Do not stop after generating a few UI screens.
+
+The goal is a functioning native Android IPTV application.
+
+Before finishing, verify that the project can produce a debug APK.
+
+At the end, provide:
+
+- What was implemented
+- Important architecture decisions
+- Any remaining limitations
+- Exact build command
+- APK output path
+- Any required configuration
+
+The final result should feel like a real standalone IPTV application, not a demo/mockup.
+
+App working name:
+
+Kafi IPTV
+
+Package name:
+
+com.kafi.iptv
+
+Keep branding easy to change later.
+
+Start by inspecting the repository and then begin implementation.

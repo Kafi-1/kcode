@@ -1,0 +1,384 @@
+package com.kafi.iptv.ui.playlists
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.NetworkCheck
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.kafi.iptv.R
+import com.kafi.iptv.data.local.entity.ChannelEntity
+import com.kafi.iptv.data.model.AutoUpdateMode
+import com.kafi.iptv.di.AppContainer
+import com.kafi.iptv.di.appContainer
+import com.kafi.iptv.ui.components.ChannelGridItem
+import com.kafi.iptv.ui.components.EmptyState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+
+class PlaylistDetailViewModel(container: AppContainer, val playlistId: Long) : ViewModel() {
+    private val repo = container.playlistRepository
+
+    val playlist = repo.observePlaylist(playlistId)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    val channels = repo.observeChannels(playlistId)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val categories = repo.observeCategories(playlistId)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val statuses = MutableStateFlow<Map<Long, Boolean>>(emptyMap())
+    val checking = MutableStateFlow(false)
+
+    /** Probes each channel's stream in parallel (capped) and records live/down. */
+    fun checkStatuses(items: List<ChannelEntity>) {
+        if (checking.value || items.isEmpty()) return
+        viewModelScope.launch {
+            checking.value = true
+            statuses.value = emptyMap()
+            val gate = Semaphore(6)
+            val results = coroutineScope {
+                items.map { ch ->
+                    async(Dispatchers.IO) {
+                        gate.withPermit { ch.id to repo.isChannelLive(ch) }
+                    }
+                }.awaitAll()
+            }
+            statuses.value = results.toMap()
+            checking.value = false
+        }
+    }
+
+    fun deletePlaylist(onDone: () -> Unit) = viewModelScope.launch {
+        repo.deletePlaylist(playlistId)
+        onDone()
+    }
+
+    fun refresh() = viewModelScope.launch {
+        runCatching { repo.refresh(playlistId) }
+    }
+
+    fun setActive() = viewModelScope.launch { repo.setActive(playlistId) }
+
+    fun setAutoUpdate(mode: AutoUpdateMode) = viewModelScope.launch {
+        repo.setAutoUpdateMode(playlistId, mode)
+    }
+
+    fun updateMeta(name: String, source: String?, username: String?, password: String?) =
+        viewModelScope.launch {
+            playlist.value?.let { repo.updatePlaylist(it, name, source, username, password) }
+        }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PlaylistDetailScreen(
+    playlistId: Long,
+    onBack: () -> Unit,
+    onOpenEditor: (Long) -> Unit,
+    onPlay: (channelId: Long, playlistId: Long) -> Unit,
+    onDeleted: () -> Unit
+) {
+    val container = LocalContext.current.appContainer()
+    val vm: PlaylistDetailViewModel = viewModel(
+        factory = viewModelFactory { initializer { PlaylistDetailViewModel(container, playlistId) } }
+    )
+    val playlist by vm.playlist.collectAsStateWithLifecycle()
+    val channels by vm.channels.collectAsStateWithLifecycle()
+    val categories by vm.categories.collectAsStateWithLifecycle()
+    val statuses by vm.statuses.collectAsStateWithLifecycle()
+    val checking by vm.checking.collectAsStateWithLifecycle()
+
+    var selectedCategory by remember { mutableStateOf<String?>(null) }
+    var searchActive by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    var menuOpen by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    var showManage by remember { mutableStateOf(false) }
+    var showAutoUpdate by remember { mutableStateOf(false) }
+
+    val visible = remember(channels, selectedCategory, query) {
+        channels.filter {
+            !it.hidden &&
+                (selectedCategory == null || it.category == selectedCategory) &&
+                (query.isBlank() ||
+                    it.name.contains(query, true) ||
+                    (it.category?.contains(query, true) == true))
+        }
+    }
+
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text(stringResource(R.string.delete_playlist)) },
+            text = { Text(stringResource(R.string.delete_playlist_confirm)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = false
+                    vm.deletePlaylist(onDeleted)
+                }) { Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+
+    if (showAutoUpdate) {
+        playlist?.let { p ->
+            AutoUpdateDialog(
+                current = p.autoUpdateMode,
+                onDismiss = { showAutoUpdate = false },
+                onSelect = { vm.setAutoUpdate(it) }
+            )
+        }
+    }
+    if (showManage) {
+        playlist?.let { p ->
+            ManagePlaylistDialog(
+                playlist = p,
+                onDismiss = { showManage = false },
+                onConfirm = { name, source, username, password ->
+                    vm.updateMeta(name, source, username, password)
+                }
+            )
+        }
+    }
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            TopAppBar(
+                title = { Text(playlist?.name ?: "", fontWeight = FontWeight.Bold, maxLines = 1) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { searchActive = !searchActive; if (!searchActive) query = "" }) {
+                        Icon(
+                            if (searchActive) Icons.Filled.Close else Icons.Filled.Search,
+                            stringResource(R.string.search)
+                        )
+                    }
+                    if (checking) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(22.dp).padding(end = 4.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        IconButton(onClick = { vm.checkStatuses(visible) }) {
+                            Icon(Icons.Filled.NetworkCheck, stringResource(R.string.check_status))
+                        }
+                    }
+                    IconButton(onClick = { menuOpen = true }) {
+                        Icon(Icons.Filled.MoreVert, "Options")
+                    }
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.refresh_now)) },
+                            onClick = { menuOpen = false; vm.refresh() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.auto_update)) },
+                            onClick = { menuOpen = false; showAutoUpdate = true }
+                        )
+                        if (playlist?.isActive != true) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.set_active)) },
+                                onClick = { menuOpen = false; vm.setActive() }
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.edit_playlist)) },
+                            onClick = { menuOpen = false; showManage = true }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.edit)) },
+                            leadingIcon = { Icon(Icons.Filled.Edit, null) },
+                            onClick = { menuOpen = false; onOpenEditor(playlistId) }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.delete_playlist)) },
+                            leadingIcon = { Icon(Icons.Filled.Delete, null) },
+                            onClick = { menuOpen = false; confirmDelete = true }
+                        )
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+            )
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = padding.calculateTopPadding())
+        ) {
+            playlist?.let { p ->
+                val updatedText = if (p.lastUpdated <= 0L) stringResource(R.string.never)
+                else java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
+                    .format(java.util.Date(p.lastUpdated))
+                Text(
+                    text = stringResource(R.string.last_updated) + ": " + updatedText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
+                )
+            }
+
+            if (searchActive) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text(stringResource(R.string.search_channels)) },
+                    leadingIcon = { Icon(Icons.Filled.Search, null) },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                        cursorColor = MaterialTheme.colorScheme.primary
+                    )
+                )
+            }
+
+            if (channels.isEmpty()) {
+                EmptyState(
+                    title = stringResource(R.string.empty_generic),
+                    subtitle = stringResource(R.string.add_channel)
+                )
+                return@Column
+            }
+
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = 150.dp),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    top = 4.dp,
+                    bottom = padding.calculateBottomPadding() + 88.dp,
+                    start = 12.dp,
+                    end = 12.dp
+                ),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (categories.isNotEmpty() && !searchActive) {
+                    item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                        CategoryFilterRow(
+                            categories = categories,
+                            selected = selectedCategory,
+                            onSelect = { selectedCategory = it }
+                        )
+                    }
+                }
+                gridItems(visible, key = { it.id }) { channel ->
+                    ChannelGridItem(
+                        name = channel.name,
+                        category = channel.category,
+                        logoUrl = channel.logoUrl,
+                        onClick = { onPlay(channel.id, playlistId) },
+                        status = statuses[channel.id]
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CategoryFilterRow(
+    categories: List<String>,
+    selected: String?,
+    onSelect: (String?) -> Unit
+) {
+    LazyRow(
+        contentPadding = PaddingValues(vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        item {
+            FilterChip(
+                selected = selected == null,
+                onClick = { onSelect(null) },
+                label = { Text("All") },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant
+                )
+            )
+        }
+        items(categories, key = { it }) { cat ->
+            FilterChip(
+                selected = selected == cat,
+                onClick = { onSelect(cat) },
+                label = { Text(cat, maxLines = 1) },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant
+                )
+            )
+        }
+    }
+}

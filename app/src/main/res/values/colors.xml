@@ -1,0 +1,8 @@
+<resources>
+    <color name="kafi_background">#0A0A0F</color>
+    <color name="kafi_surface">#15151C</color>
+    <color name="kafi_primary">#B47EEA</color>
+    <color name="kafi_primary_dark">#7C4DBE</color>
+    <color name="white">#FFFFFFFF</color>
+    <color name="black">#FF000000</color>
+</resources>

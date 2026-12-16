@@ -1,0 +1,9 @@
+<resources>
+    <!-- Fully-Compose UI: this XML theme only provides a dark, action-bar-less window. -->
+    <style name="Theme.KafiIPTV" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/kafi_background</item>
+        <item name="android:statusBarColor">@color/kafi_background</item>
+        <item name="android:navigationBarColor">@color/kafi_background</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

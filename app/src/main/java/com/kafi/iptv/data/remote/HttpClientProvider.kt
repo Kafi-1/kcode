@@ -1,0 +1,59 @@
+package com.kafi.iptv.data.remote
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+/** Shared OkHttp client and small helpers for text downloads. */
+object HttpClientProvider {
+
+    val client: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
+
+    /** Shorter-timeout client used for quick live/down reachability probes. */
+    private val probeClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
+            .callTimeout(8, TimeUnit.SECONDS)
+            .build()
+    }
+
+    suspend fun getString(url: String, headers: Map<String, String> = emptyMap()): String =
+        withContext(Dispatchers.IO) {
+            val builder = Request.Builder().url(url)
+            headers.forEach { (k, v) -> builder.addHeader(k, v) }
+            client.newCall(builder.build()).execute().use { response ->
+                if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
+                response.body?.string().orEmpty()
+            }
+        }
+
+    /**
+     * Lightweight reachability probe: requests a single byte and returns true when
+     * the server responds without a client/server error. Never throws.
+     */
+    suspend fun isReachable(
+        url: String,
+        userAgent: String? = null,
+        referer: String? = null
+    ): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val builder = Request.Builder().url(url).header("Range", "bytes=0-0")
+            userAgent?.takeIf { it.isNotBlank() }?.let { builder.header("User-Agent", it) }
+            referer?.takeIf { it.isNotBlank() }?.let { builder.header("Referer", it) }
+            probeClient.newCall(builder.get().build()).execute().use { r ->
+                r.isSuccessful || r.code == 206 || r.code == 416 || r.code == 405
+            }
+        }.getOrDefault(false)
+    }
+}

@@ -1,0 +1,13 @@
+{
+  "name": "kafi-iptv-functions",
+  "description": "Server-side trust functions for Kafi IPTV (account tiers, approval).",
+  "main": "index.js",
+  "engines": {
+    "node": "20"
+  },
+  "dependencies": {
+    "firebase-admin": "^12.6.0",
+    "firebase-functions": "^5.1.1"
+  },
+  "private": true
+}

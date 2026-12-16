@@ -1,0 +1,226 @@
+<resources>
+    <string name="app_name">K code</string>
+
+    <!-- Navigation -->
+    <string name="nav_home">Home</string>
+    <string name="nav_playlists">Playlists</string>
+    <string name="nav_test">Test</string>
+    <string name="nav_editor">Editor</string>
+    <string name="nav_builder">Builder</string>
+    <string name="nav_favorites">Favorites</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Home -->
+    <string name="continue_watching">Continue Watching</string>
+    <string name="favorites">Favorites</string>
+    <string name="live_tv">Live TV</string>
+    <string name="search_hint">Search streams…</string>
+
+    <!-- Playlists -->
+    <string name="add_playlist">Add Playlist</string>
+    <string name="add_new_playlist">Add New Playlist</string>
+    <string name="playlist_name">Playlist Name</string>
+    <string name="import_local_file">Import Local File</string>
+    <string name="import_local_file_desc">Select .m3u, .m3u8 or .json file from storage</string>
+    <string name="m3u_or_json_url">M3U or JSON URL</string>
+    <string name="server_url">Server URL</string>
+    <string name="username">Username</string>
+    <string name="password">Password</string>
+    <string name="paste">Paste</string>
+    <string name="xtream_api_login">Xtream API Login</string>
+    <string name="import_playlist">Import Playlist</string>
+    <string name="create_empty_custom_playlist">Create Empty Custom Playlist</string>
+    <string name="channels_count">%1$d Channels</string>
+
+    <!-- Player / channel -->
+    <string name="share">Share</string>
+    <string name="copy_link">Copy Link</string>
+    <string name="link_copied">Link copied</string>
+    <string name="play">Play</string>
+    <string name="edit">Edit</string>
+    <string name="favorite">Favorite</string>
+    <string name="suggested">Suggested</string>
+    <string name="stream_details">Stream Details &amp; Info</string>
+    <string name="show_more">More</string>
+    <string name="show_less">Less</string>
+    <string name="hide_details">Hide Details</string>
+    <string name="stream_url">Stream URL</string>
+    <string name="unable_to_play">Unable to play this channel</string>
+    <string name="retry">Retry</string>
+    <string name="previous_channel">Previous</string>
+    <string name="next_channel">Next</string>
+    <string name="try_another_source">Try from another playlist</string>
+
+    <!-- Search / status -->
+    <string name="search_channels">Search channels…</string>
+    <string name="search">Search</string>
+    <string name="check_status">Check status</string>
+    <string name="checking">Checking…</string>
+    <string name="status_live">Live</string>
+    <string name="status_down">Down</string>
+
+    <!-- Playlist actions -->
+    <string name="delete_playlist">Delete Playlist</string>
+    <string name="delete_playlist_confirm">Delete this playlist and all its channels? This cannot be undone.</string>
+    <string name="refresh">Refresh</string>
+
+    <!-- Editor -->
+    <string name="select_all">Select All</string>
+    <string name="add_channel">Add Channel</string>
+    <string name="delete_selected">Delete selected</string>
+    <string name="channel_name">Channel Name</string>
+    <string name="logo_url">Logo URL</string>
+    <string name="category">Category</string>
+    <string name="tvg_id">TVG ID</string>
+    <string name="tvg_name">TVG Name</string>
+    <string name="save">Save</string>
+    <string name="cancel">Cancel</string>
+    <string name="delete">Delete</string>
+
+    <!-- Export -->
+    <string name="export_m3u">Export M3U</string>
+    <string name="export_json">Export JSON</string>
+
+    <!-- States -->
+    <string name="no_playlists">No playlists yet</string>
+    <string name="no_playlists_desc">Add your first playlist to get started.</string>
+    <string name="empty_generic">Nothing here yet</string>
+    <string name="loading">Loading…</string>
+    <string name="error_import">Unable to import playlist.</string>
+    <string name="error_invalid_m3u">Invalid M3U format.</string>
+    <string name="error_network">Network connection unavailable.</string>
+
+    <!-- Settings -->
+    <string name="settings_player">Player</string>
+    <string name="settings_appearance">Appearance</string>
+    <string name="settings_playlist">Playlist</string>
+    <string name="settings_epg">EPG</string>
+    <string name="settings_storage">Storage</string>
+    <string name="settings_about">About</string>
+    <string name="auto_play">Auto Play</string>
+    <string name="hardware_decoder">Hardware Decoder</string>
+    <string name="auto_reconnect">Auto Reconnect</string>
+    <string name="remember_last_channel">Remember Last Channel</string>
+    <string name="theme_mode">Theme</string>
+    <string name="grid_view">Grid View</string>
+    <string name="clear_cache">Clear Cache</string>
+    <string name="clear_history">Clear History</string>
+    <string name="app_version">App Version</string>
+
+    <!-- Playlist import formats -->
+    <string name="type_xtream">Xtream</string>
+    <string name="type_mac">MAC Portal</string>
+    <string name="type_m3u">M3U/M3U8</string>
+    <string name="type_json">JSON</string>
+    <string name="type_index">Index URL</string>
+    <string name="type_local">Local File</string>
+    <string name="type_custom">Custom</string>
+    <string name="portal_url">Portal URL</string>
+    <string name="mac_address">MAC Address</string>
+    <string name="include_vod">Include movies (VOD)</string>
+    <string name="include_series">Include series</string>
+    <string name="show_password">Show</string>
+    <string name="hide_password">Hide</string>
+    <string name="create">Create</string>
+    <string name="importing">Importing…</string>
+
+    <!-- Auto-update -->
+    <string name="auto_update">Auto-Update</string>
+    <string name="auto_5m">Every 5 min</string>
+    <string name="auto_30m">Every 30 min</string>
+    <string name="auto_daily">Daily</string>
+    <string name="auto_manual">Manual only</string>
+    <string name="auto_on_open">On app open</string>
+    <string name="refresh_now">Refresh now</string>
+    <string name="last_updated">Last updated</string>
+    <string name="never">Never</string>
+
+    <!-- Playlist management -->
+    <string name="set_active">Set as active</string>
+    <string name="active_playlist">Active</string>
+    <string name="rename">Rename</string>
+    <string name="rename_playlist">Rename playlist</string>
+    <string name="manage_playlist">Manage playlist</string>
+    <string name="edit_playlist">Edit playlist</string>
+    <string name="save_changes">Save changes</string>
+    <string name="playlist_limit_reached">Playlist limit reached for your account tier.</string>
+    <string name="playlist_saved">Playlist saved</string>
+    <string name="copied">Copied</string>
+
+    <!-- Playlist Builder -->
+    <string name="builder_new">New Custom Playlist</string>
+    <string name="builder_empty">No custom playlists</string>
+    <string name="builder_empty_desc">Create a custom playlist to add and organise your own channels.</string>
+    <string name="builder_empty_detail">Add channels, copy from another playlist, or fetch from a provider.</string>
+    <string name="builder_download_m3u">Download M3U</string>
+    <string name="builder_copy_from">Copy from playlist</string>
+    <string name="builder_copy_action">Copy</string>
+    <string name="builder_no_source">No other playlists to copy from.</string>
+    <string name="builder_fetch">Fetch streams</string>
+
+    <!-- Testing Center -->
+    <string name="testing_center">Testing Center</string>
+    <string name="mp3_tester">MP3 Stream Tester</string>
+    <string name="test_history">Test History</string>
+    <string name="run_test">Run Test</string>
+    <string name="direct_url_tester">Direct URL Tester</string>
+    <string name="tracks">Tracks</string>
+    <string name="tester_login_hint">Runs a live check of your Firebase auth state and account tier. No inputs needed.</string>
+    <string name="fullscreen">Fullscreen</string>
+    <string name="url_queue">URL queue</string>
+    <string name="url_queue_hint">One m3u8 / ts / mp3 / mp4 URL per line</string>
+    <string name="load_queue">Load &amp; play in order</string>
+    <string name="queue_position">Playing %1$d of %2$d</string>
+
+    <!-- Account / profile -->
+    <string name="profile">Profile</string>
+    <string name="account">Account</string>
+    <string name="account_tier">Account tier</string>
+    <string name="sign_in">Sign in</string>
+    <string name="sign_out">Sign out</string>
+    <string name="continue_as_guest">Continue as guest</string>
+    <string name="dev_tools">Developer Tools</string>
+    <string name="profile_desc">Auth state, account tier &amp; playlists</string>
+    <string name="testing_center_desc">9 testers for streams, portals &amp; accounts</string>
+    <string name="auth_status">Auth status</string>
+    <string name="not_signed_in">Not signed in</string>
+    <string name="signed_in_anonymous">Signed in (anonymous)</string>
+    <string name="signed_in_as">Signed in as %1$s</string>
+    <string name="firebase_unconfigured">Firebase not configured — using placeholder google-services.json</string>
+    <string name="playlists_used">%1$d used</string>
+    <string name="playlist_limit">Playlist limit: %1$s</string>
+    <string name="unlimited">Unlimited</string>
+    <string name="uid">UID</string>
+    <string name="email">Email</string>
+    <string name="anonymous">Anonymous</string>
+    <string name="yes">Yes</string>
+    <string name="no">No</string>
+    <string name="refresh_all_playlists">Refresh all playlists now</string>
+    <string name="refresh_scheduled">Auto-update scheduled in the background</string>
+
+    <!-- Auth -->
+    <string name="sign_in_with_google">Sign in with Google</string>
+    <string name="register">Create account</string>
+    <string name="forgot_password">Forgot password?</string>
+    <string name="email_hint">Email</string>
+    <string name="password_hint">Password</string>
+    <string name="working">Working…</string>
+    <string name="reset_sent">Password reset email sent</string>
+    <string name="signed_out">Signed out</string>
+    <string name="link_account">Link to email</string>
+    <string name="backup_playlists">Back up playlists</string>
+    <string name="backup_done">Backed up %1$d playlists</string>
+    <string name="refresh_tier">Refresh account tier</string>
+
+    <!-- Backup & restore -->
+    <string name="settings_support">Support</string>
+    <string name="verify_account">Verify account</string>
+    <string name="backup_now">Backup now</string>
+    <string name="restore_cloud">Restore from cloud</string>
+    <string name="auto_backup">Auto-backup</string>
+    <string name="backup_section">Backup &amp; Restore</string>
+    <string name="approval_required">Approval required — your account is pending admin approval.</string>
+    <string name="backup_complete">Backup complete</string>
+    <string name="restore_complete">Restored %1$d playlists</string>
+    <string name="needs_credentials">Needs credentials</string>
+</resources>

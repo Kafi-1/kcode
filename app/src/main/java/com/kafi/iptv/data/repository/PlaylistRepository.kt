@@ -1,0 +1,517 @@
+package com.kafi.iptv.data.repository
+
+import com.kafi.iptv.data.local.dao.ChannelDao
+import com.kafi.iptv.data.local.dao.PlaylistDao
+import com.kafi.iptv.data.local.entity.ChannelEntity
+import com.kafi.iptv.data.local.entity.PlaylistEntity
+import com.kafi.iptv.data.model.AutoUpdateMode
+import com.kafi.iptv.data.model.ContentType
+import com.kafi.iptv.data.model.ImportResult
+import com.kafi.iptv.data.model.ParsedChannel
+import com.kafi.iptv.data.model.PlaylistType
+import com.kafi.iptv.data.parser.IndexPlaylistParser
+import com.kafi.iptv.data.parser.JsonPlaylistParser
+import com.kafi.iptv.data.parser.M3uParser
+import com.kafi.iptv.data.remote.HttpClientProvider
+import com.kafi.iptv.data.remote.MacPortalClient
+import com.kafi.iptv.data.remote.XtreamClient
+import com.kafi.iptv.data.export.PlaylistExporter
+import com.kafi.iptv.data.security.CredentialVault
+import com.kafi.iptv.util.StableIds
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+/**
+ * Owns playlists and their channels: import (5 formats), refresh with
+ * stable-id matching, editor operations, playlist management and export.
+ * Provider passwords / MACs live in the [CredentialVault], never in the DB.
+ */
+class PlaylistRepository(
+    private val playlistDao: PlaylistDao,
+    private val channelDao: ChannelDao,
+    private val vault: CredentialVault
+) {
+
+    // ---- Observers -------------------------------------------------------
+
+    fun observePlaylists(): Flow<List<PlaylistEntity>> = playlistDao.observeAll()
+    fun observePlaylist(id: Long): Flow<PlaylistEntity?> = playlistDao.observeById(id)
+    fun observeActive(): Flow<PlaylistEntity?> = playlistDao.observeActive()
+    fun observeChannels(playlistId: Long): Flow<List<ChannelEntity>> =
+        channelDao.observeForPlaylist(playlistId)
+    fun observeCategories(playlistId: Long): Flow<List<String>> =
+        channelDao.observeCategories(playlistId)
+    fun observeChannel(id: Long): Flow<ChannelEntity?> = channelDao.observeById(id)
+    fun search(query: String, playlistId: Long? = null): Flow<List<ChannelEntity>> =
+        channelDao.search(query, playlistId)
+
+    suspend fun getPlaylist(id: Long): PlaylistEntity? = playlistDao.getById(id)
+    suspend fun getChannel(id: Long): ChannelEntity? = channelDao.getById(id)
+    suspend fun findChannelByStableId(stableId: String): ChannelEntity? =
+        channelDao.getByStableId(stableId)
+    suspend fun getPlayableChannels(playlistId: Long): List<ChannelEntity> =
+        channelDao.getPlayableForPlaylist(playlistId)
+
+    /** Number of saved playlists (used for tier limits). */
+    suspend fun playlistCount(): Int = playlistDao.count()
+
+    /** Snapshot of all playlists (used by the auto-update worker). */
+    suspend fun allPlaylists(): List<PlaylistEntity> = playlistDao.getAll()
+
+    /** Same channel (by tvg-id or name) living in other playlists, for fallback. */
+    suspend fun findAlternatives(channel: ChannelEntity): List<ChannelEntity> =
+        channelDao.findAlternatives(channel.name, channel.tvgId.orEmpty(), channel.id)
+            .filter { it.streamUrl != channel.streamUrl }
+            .distinctBy { it.playlistId }
+
+    /** Quick live/down probe for a single channel. */
+    suspend fun isChannelLive(channel: ChannelEntity): Boolean =
+        HttpClientProvider.isReachable(channel.streamUrl, channel.userAgent, channel.referer)
+
+    // ---- Import (5 formats) ---------------------------------------------
+
+    suspend fun importFromUrl(
+        name: String,
+        url: String,
+        autoUpdateMode: AutoUpdateMode = AutoUpdateMode.MANUAL,
+        onProgress: ((Int) -> Unit)? = null
+    ): Long {
+        val normalized = normalizeUrl(url)
+        val text = HttpClientProvider.getString(normalized)
+        return importFromContent(name, text, PlaylistType.URL, normalized, autoUpdateMode, onProgress)
+    }
+
+    suspend fun importFromJsonUrl(
+        name: String,
+        url: String,
+        autoUpdateMode: AutoUpdateMode = AutoUpdateMode.MANUAL,
+        onProgress: ((Int) -> Unit)? = null
+    ): Long {
+        val normalized = normalizeUrl(url)
+        val text = HttpClientProvider.getString(normalized)
+        val parsed = JsonPlaylistParser.parse(text)
+        return persistNew(name, PlaylistType.JSON, normalized, null, null, autoUpdateMode, parsed, onProgress)
+    }
+
+    suspend fun importFromIndexUrl(
+        name: String,
+        url: String,
+        autoUpdateMode: AutoUpdateMode = AutoUpdateMode.MANUAL,
+        onProgress: ((Int) -> Unit)? = null
+    ): Long {
+        val normalized = normalizeUrl(url)
+        val text = HttpClientProvider.getString(normalized)
+        val parsed = IndexPlaylistParser.parse(text, normalized)
+        return persistNew(name, PlaylistType.INDEX, normalized, null, null, autoUpdateMode, parsed, onProgress)
+    }
+
+    suspend fun importFromContent(
+        name: String,
+        content: String,
+        type: PlaylistType,
+        source: String?,
+        autoUpdateMode: AutoUpdateMode = AutoUpdateMode.MANUAL,
+        onProgress: ((Int) -> Unit)? = null
+    ): Long = withContext(Dispatchers.IO) {
+        val parsed = parseAuto(content, onProgress)
+        persistNew(name, type, source, null, null, autoUpdateMode, parsed, onProgress)
+    }
+
+    suspend fun importFromXtream(
+        name: String,
+        server: String,
+        username: String,
+        password: String,
+        includeVod: Boolean = true,
+        includeSeries: Boolean = false,
+        autoUpdateMode: AutoUpdateMode = AutoUpdateMode.MANUAL,
+        onProgress: ((Int) -> Unit)? = null
+    ): Long = withContext(Dispatchers.IO) {
+        val base = server.trim()
+        val masked = password
+        val parsed = buildList {
+            addAll(XtreamClient.fetchLiveChannels(base, username, masked))
+            if (includeVod) addAll(runCatching { XtreamClient.fetchVodChannels(base, username, masked) }.getOrDefault(emptyList()))
+            if (includeSeries) addAll(runCatching { XtreamClient.fetchSeriesChannels(base, username, masked) }.getOrDefault(emptyList()))
+        }
+        val id = persistNew(name, PlaylistType.XTREAM, base, username, masked, autoUpdateMode, parsed, onProgress)
+        id
+    }
+
+    suspend fun importFromMacPortal(
+        name: String,
+        portal: String,
+        mac: String,
+        autoUpdateMode: AutoUpdateMode = AutoUpdateMode.MANUAL,
+        onProgress: ((Int) -> Unit)? = null
+    ): Long = withContext(Dispatchers.IO) {
+        val parsed = MacPortalClient.fetchChannels(portal, mac)
+        val id = playlistDao.insert(
+            PlaylistEntity(
+                name = name,
+                type = PlaylistType.MAC_PORTAL,
+                source = portal.trim(),
+                autoUpdateMode = autoUpdateMode
+            )
+        )
+        vault.put(macKey(id), mac.trim())
+        replaceChannels(id, parsed, onProgress)
+        id
+    }
+
+    suspend fun createCustomPlaylist(name: String): Long =
+        playlistDao.insert(PlaylistEntity(name = name, type = PlaylistType.CUSTOM))
+
+    // ---- Full backup / restore helpers ----------------------------------
+
+    /** All channels in a playlist (including hidden), for cloud backup. */
+    suspend fun getChannels(playlistId: Long): List<ChannelEntity> = channelDao.getForPlaylist(playlistId)
+
+    /** Recreates a playlist header from a backup (credentials are never uploaded). */
+    suspend fun restorePlaylist(
+        name: String,
+        type: PlaylistType,
+        source: String?,
+        username: String?,
+        epgUrl: String?
+    ): Long = playlistDao.insert(
+        PlaylistEntity(name = name, type = type, source = source, username = username, epgUrl = epgUrl)
+    )
+
+    /** Inserts backed-up channels into [playlistId] with fresh ids. */
+    suspend fun restoreChannels(playlistId: Long, channels: List<ChannelEntity>) =
+        withContext(Dispatchers.IO) {
+            if (channels.isEmpty()) return@withContext
+            val entities = channels.mapIndexed { index, c ->
+                c.copy(id = 0, playlistId = playlistId, position = index)
+            }
+            channelDao.insertAll(entities)
+            playlistDao.updateCount(
+                playlistId,
+                channelDao.countForPlaylist(playlistId),
+                System.currentTimeMillis()
+            )
+        }
+
+    // ---- Append into an existing playlist (Playlist Builder) -------------
+
+    /** Fetches an M3U/JSON URL and appends its channels to [playlistId]. */
+    suspend fun appendFromUrl(playlistId: Long, url: String): Int = withContext(Dispatchers.IO) {
+        val normalized = normalizeUrl(url)
+        val text = HttpClientProvider.getString(normalized)
+        appendChannels(playlistId, parseAuto(text, null))
+    }
+
+    /** Logs into Xtream and appends its channels to [playlistId]. Password stays in the vault. */
+    suspend fun appendFromXtream(
+        playlistId: Long,
+        server: String,
+        username: String,
+        password: String,
+        includeVod: Boolean = true
+    ): Int = withContext(Dispatchers.IO) {
+        val base = server.trim()
+        val parsed = buildList {
+            addAll(XtreamClient.fetchLiveChannels(base, username, password))
+            if (includeVod) {
+                addAll(runCatching { XtreamClient.fetchVodChannels(base, username, password) }.getOrDefault(emptyList()))
+            }
+        }
+        vault.put(passwordKey(playlistId), password)
+        appendChannels(playlistId, parsed)
+    }
+
+    /** Reads a MAC portal and appends its channels to [playlistId]. MAC stays in the vault. */
+    suspend fun appendFromMacPortal(playlistId: Long, portal: String, mac: String): Int =
+        withContext(Dispatchers.IO) {
+            val parsed = MacPortalClient.fetchChannels(portal.trim(), mac.trim())
+            vault.put(macKey(playlistId), mac.trim())
+            appendChannels(playlistId, parsed)
+        }
+
+    private suspend fun appendChannels(playlistId: Long, parsed: List<ParsedChannel>): Int {
+        val start = channelDao.countForPlaylist(playlistId)
+        val entities = parsed.mapIndexed { index, p -> toEntity(playlistId, p, start + index) }
+        insertChunked(entities)
+        playlistDao.updateCount(playlistId, channelDao.countForPlaylist(playlistId), System.currentTimeMillis())
+        return entities.size
+    }
+
+    // ---- Refresh ---------------------------------------------------------
+
+    /** Re-fetches a remote playlist and applies a diff. */
+    suspend fun refresh(playlistId: Long): ImportResult = withContext(Dispatchers.IO) {
+        val playlist = playlistDao.getById(playlistId)
+            ?: return@withContext ImportResult(0, 0, 0, 0)
+        val parsed: List<ParsedChannel> = when (playlist.type) {
+            PlaylistType.URL -> parseAuto(HttpClientProvider.getString(playlist.source.orEmpty()), null)
+            PlaylistType.JSON -> JsonPlaylistParser.parse(HttpClientProvider.getString(playlist.source.orEmpty()))
+            PlaylistType.INDEX -> IndexPlaylistParser.parse(
+                HttpClientProvider.getString(playlist.source.orEmpty()), playlist.source
+            )
+            PlaylistType.XTREAM -> {
+                val pass = secretPassword(playlist)
+                val base = playlist.source.orEmpty()
+                val user = playlist.username.orEmpty()
+                buildList {
+                    addAll(XtreamClient.fetchLiveChannels(base, user, pass))
+                    addAll(runCatching { XtreamClient.fetchVodChannels(base, user, pass) }.getOrDefault(emptyList()))
+                }
+            }
+            PlaylistType.MAC_PORTAL -> {
+                val mac = vault.get(macKey(playlistId))
+                    ?: return@withContext ImportResult(0, 0, 0, channelDao.countForPlaylist(playlistId))
+                MacPortalClient.fetchChannels(playlist.source.orEmpty(), mac)
+            }
+            else -> return@withContext ImportResult(
+                0, 0, 0, channelDao.countForPlaylist(playlistId)
+            )
+        }
+        applyDiff(playlistId, parsed)
+    }
+
+    private suspend fun applyDiff(playlistId: Long, parsed: List<ParsedChannel>): ImportResult {
+        val existing = channelDao.getForPlaylist(playlistId).associateBy { it.stableId }
+        val incoming = parsed.associateBy { StableIds.compute(it.tvgId, it.streamUrl, it.name) }
+
+        val removedIds = (existing.keys - incoming.keys).mapNotNull { existing[it]?.id }
+        if (removedIds.isNotEmpty()) channelDao.deleteByIds(removedIds)
+
+        var position = existing.size
+        val toAdd = (incoming.keys - existing.keys).map { sid ->
+            toEntity(playlistId, incoming.getValue(sid), position++)
+        }
+        if (toAdd.isNotEmpty()) insertChunked(toAdd)
+
+        var updated = 0
+        for (sid in incoming.keys.intersect(existing.keys)) {
+            val old = existing.getValue(sid)
+            val new = incoming.getValue(sid)
+            val merged = old.copy(
+                name = new.name,
+                streamUrl = new.streamUrl,
+                logoUrl = new.logoUrl ?: old.logoUrl,
+                category = new.category ?: old.category,
+                tvgName = new.tvgName ?: old.tvgName
+            )
+            if (merged != old) {
+                channelDao.update(merged)
+                updated++
+            }
+        }
+
+        val total = channelDao.countForPlaylist(playlistId)
+        playlistDao.updateCount(playlistId, total, System.currentTimeMillis())
+        return ImportResult(added = toAdd.size, updated = updated, removed = removedIds.size, total = total)
+    }
+
+    // ---- persistence helpers --------------------------------------------
+
+    private suspend fun persistNew(
+        name: String,
+        type: PlaylistType,
+        source: String?,
+        username: String?,
+        password: String?,
+        autoUpdateMode: AutoUpdateMode,
+        parsed: List<ParsedChannel>,
+        onProgress: ((Int) -> Unit)?
+    ): Long {
+        val id = playlistDao.insert(
+            PlaylistEntity(
+                name = name,
+                type = type,
+                source = source,
+                username = username,
+                autoUpdateMode = autoUpdateMode
+            )
+        )
+        if (!password.isNullOrEmpty()) vault.put(passwordKey(id), password)
+        replaceChannels(id, parsed, onProgress)
+        return id
+    }
+
+    private suspend fun replaceChannels(
+        playlistId: Long,
+        parsed: List<ParsedChannel>,
+        onProgress: ((Int) -> Unit)?
+    ) {
+        channelDao.deleteForPlaylist(playlistId)
+        val entities = parsed.mapIndexed { index, p -> toEntity(playlistId, p, index) }
+        insertChunked(entities, onProgress)
+        playlistDao.updateCount(playlistId, entities.size, System.currentTimeMillis())
+    }
+
+    private suspend fun insertChunked(
+        entities: List<ChannelEntity>,
+        onProgress: ((Int) -> Unit)? = null
+    ) {
+        var done = 0
+        entities.chunked(500).forEach { chunk ->
+            channelDao.insertAll(chunk)
+            done += chunk.size
+            onProgress?.invoke(done)
+        }
+    }
+
+    // ---- Editor operations ----------------------------------------------
+
+    suspend fun updateChannel(channel: ChannelEntity) = channelDao.update(channel)
+    suspend fun deleteChannel(channel: ChannelEntity) = channelDao.delete(channel)
+    suspend fun deleteChannels(ids: List<Long>) = channelDao.deleteByIds(ids)
+    suspend fun setCategory(ids: List<Long>, category: String) =
+        channelDao.setCategoryForIds(ids, category)
+    suspend fun setHidden(ids: List<Long>, hidden: Boolean) =
+        channelDao.setHiddenForIds(ids, hidden)
+    suspend fun setEnabled(ids: List<Long>, enabled: Boolean) =
+        channelDao.setEnabledForIds(ids, enabled)
+
+    suspend fun addChannel(
+        playlistId: Long,
+        name: String,
+        streamUrl: String,
+        logoUrl: String?,
+        category: String?,
+        tvgId: String?,
+        tvgName: String?
+    ): Long {
+        val entity = ChannelEntity(
+            playlistId = playlistId,
+            name = name,
+            streamUrl = streamUrl,
+            logoUrl = logoUrl,
+            category = category,
+            tvgId = tvgId,
+            tvgName = tvgName,
+            stableId = StableIds.compute(tvgId, streamUrl, name)
+        )
+        val id = channelDao.insert(entity)
+        playlistDao.updateCount(playlistId, channelDao.countForPlaylist(playlistId), System.currentTimeMillis())
+        return id
+    }
+
+    suspend fun duplicateChannel(channel: ChannelEntity): Long {
+        val copy = channel.copy(id = 0, name = channel.name + " (copy)")
+        return channelDao.insert(copy)
+    }
+
+    /** Copies channels (by id) into another playlist, e.g. a custom one. */
+    suspend fun copyChannelsInto(targetPlaylistId: Long, channelIds: List<Long>) {
+        val source = channelDao.getByIds(channelIds)
+        val copies = source.map { it.copy(id = 0, playlistId = targetPlaylistId) }
+        insertChunked(copies)
+        playlistDao.updateCount(
+            targetPlaylistId,
+            channelDao.countForPlaylist(targetPlaylistId),
+            System.currentTimeMillis()
+        )
+    }
+
+    // ---- Playlist lifecycle / management --------------------------------
+
+    suspend fun deletePlaylist(id: Long) {
+        playlistDao.deleteById(id)
+        vault.remove(passwordKey(id))
+        vault.remove(macKey(id))
+    }
+
+    suspend fun setPlaylistEnabled(id: Long, enabled: Boolean) =
+        playlistDao.setEnabled(id, enabled)
+
+    suspend fun renamePlaylist(playlist: PlaylistEntity, name: String) =
+        playlistDao.update(playlist.copy(name = name))
+
+    suspend fun setAutoUpdateMode(id: Long, mode: AutoUpdateMode) {
+        val p = playlistDao.getById(id) ?: return
+        playlistDao.update(p.copy(autoUpdateMode = mode))
+    }
+
+    suspend fun setActive(id: Long) = playlistDao.setActive(id)
+
+    /** Updates editable playlist metadata (name, source, username) and secret. */
+    suspend fun updatePlaylist(
+        playlist: PlaylistEntity,
+        name: String,
+        source: String?,
+        username: String?,
+        password: String?
+    ) {
+        playlistDao.update(
+            playlist.copy(name = name, source = source, username = username, password = null)
+        )
+        if (!password.isNullOrEmpty()) vault.put(passwordKey(playlist.id), password)
+    }
+
+    /** Moves any legacy plaintext passwords into the vault (one-time). */
+    suspend fun migrateLegacySecretsIfNeeded() = withContext(Dispatchers.IO) {
+        for (p in playlistDao.getAll()) {
+            if (!p.password.isNullOrEmpty()) {
+                vault.put(passwordKey(p.id), p.password)
+                playlistDao.update(p.copy(password = null))
+            }
+        }
+    }
+
+    /** Vault-backed accessors for the testers (never log these values). */
+    suspend fun passwordFor(playlist: PlaylistEntity): String = secretPassword(playlist)
+    fun macFor(playlistId: Long): String? = vault.get(macKey(playlistId))
+
+    // ---- Export ----------------------------------------------------------
+
+    suspend fun exportM3u(playlistId: Long): String =
+        PlaylistExporter.toM3u(channelDao.getForPlaylist(playlistId))
+
+    suspend fun exportJson(playlistId: Long): String =
+        PlaylistExporter.toJson(channelDao.getForPlaylist(playlistId))
+
+    suspend fun exportSelectedM3u(ids: List<Long>): String =
+        PlaylistExporter.toM3u(channelDao.getByIds(ids))
+
+    // ---- Helpers ---------------------------------------------------------
+
+    private fun passwordKey(id: Long) = "playlist:$id:password"
+    private fun macKey(id: Long) = "playlist:$id:mac"
+
+    private fun secretPassword(playlist: PlaylistEntity): String =
+        vault.get(passwordKey(playlist.id)) ?: playlist.password.orEmpty()
+
+    private fun normalizeUrl(url: String): String {
+        val s = url.trim()
+        return if (s.startsWith("http://", true) || s.startsWith("https://", true)) s
+        else "http://$s"
+    }
+
+    private fun parseAuto(content: String, onProgress: ((Int) -> Unit)?): List<ParsedChannel> =
+        if (M3uParser.isProbablyM3u(content)) {
+            M3uParser.parse(content, onProgress)
+        } else {
+            runCatching { JsonPlaylistParser.parse(content) }
+                .getOrElse { M3uParser.parse(content, onProgress) }
+        }
+
+    private fun toEntity(playlistId: Long, p: ParsedChannel, position: Int): ChannelEntity {
+        val contentType = p.extraAttrs["contentType"] ?: ContentType.LIVE
+        val extras = p.extraAttrs - "contentType"
+        val extra = if (extras.isEmpty()) null else JSONObject(extras).toString()
+        return ChannelEntity(
+            playlistId = playlistId,
+            name = p.name,
+            streamUrl = p.streamUrl,
+            logoUrl = p.logoUrl,
+            category = p.category,
+            tvgId = p.tvgId,
+            tvgName = p.tvgName,
+            tvgCountry = p.tvgCountry,
+            tvgLanguage = p.tvgLanguage,
+            channelNumber = p.channelNumber,
+            userAgent = p.userAgent,
+            referer = p.referer,
+            position = position,
+            extraAttrs = extra,
+            stableId = StableIds.compute(p.tvgId, p.streamUrl, p.name),
+            contentType = contentType
+        )
+    }
+}

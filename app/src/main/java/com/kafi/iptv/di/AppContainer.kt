@@ -1,0 +1,39 @@
+package com.kafi.iptv.di
+
+import android.content.Context
+import com.kafi.iptv.KafiApp
+import com.kafi.iptv.data.local.KafiDatabase
+import com.kafi.iptv.data.prefs.SettingsRepository
+import com.kafi.iptv.data.repository.EpgRepository
+import com.kafi.iptv.data.repository.FavoriteRepository
+import com.kafi.iptv.data.repository.HistoryRepository
+import com.kafi.iptv.data.account.FirestoreAccountProvider
+import com.kafi.iptv.data.auth.AuthRepository
+import com.kafi.iptv.data.prefs.TestHistoryStore
+import com.kafi.iptv.data.repository.PlaylistRepository
+import com.kafi.iptv.data.security.CredentialVault
+import com.kafi.iptv.data.sync.PlaylistSyncRepository
+
+/** Simple manual dependency container. Created once in [KafiApp]. */
+class AppContainer(context: Context) {
+
+    val appContext: Context = context.applicationContext
+    private val database = KafiDatabase.get(appContext)
+
+    val credentialVault = CredentialVault(appContext)
+    val authRepository = AuthRepository(appContext)
+    val accountProvider = FirestoreAccountProvider()
+    val testHistoryStore = TestHistoryStore(appContext)
+
+    val playlistRepository =
+        PlaylistRepository(database.playlistDao(), database.channelDao(), credentialVault)
+    val playlistSyncRepository = PlaylistSyncRepository(playlistRepository, accountProvider)
+    val favoriteRepository = FavoriteRepository(database.favoriteDao())
+    val historyRepository = HistoryRepository(database.historyDao())
+    val epgRepository = EpgRepository(database.epgDao())
+    val settingsRepository = SettingsRepository(appContext)
+}
+
+/** Convenience accessor from any Context. */
+fun Context.appContainer(): AppContainer =
+    (applicationContext as KafiApp).container
