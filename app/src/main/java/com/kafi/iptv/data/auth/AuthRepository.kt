@@ -12,9 +12,9 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
-import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.tasks.await
 
 /** Lightweight, provider-agnostic view of the signed-in user. */
@@ -26,53 +26,92 @@ data class AuthUser(
 )
 
 /**
- * Wraps FirebaseAuth. Every entry point is defensive: when the app is built with
- * the placeholder google-services.json (or Firebase cannot initialize), calls
- * fail with a readable error instead of crashing the UI.
+ * Authentication facade. Email/guest sign-in always works via a local, offline
+ * account store; Firebase is used opportunistically for cloud features (tier,
+ * backup) and is required only for Google sign-in. Every Firebase call is
+ * defensive so a placeholder config degrades to a friendly message, never a crash.
  */
 class AuthRepository(private val context: Context) {
 
+    private val local = LocalAuthStore(context)
     private val auth: FirebaseAuth? = runCatching { FirebaseAuth.getInstance() }.getOrNull()
 
-    val isConfigured: Boolean get() = auth != null
+    private val _state = MutableStateFlow(initialUser())
+    val authState: Flow<AuthUser?> = _state.asStateFlow()
 
-    val currentUser: AuthUser? get() = auth?.currentUser?.toAuthUser()
-
-    /** Emits on every sign-in/out. Never emits when Firebase is unavailable. */
-    val authState: Flow<AuthUser?> = callbackFlow {
-        val a = auth
-        if (a == null) {
-            trySend(null)
-            close()
-            return@callbackFlow
+    init {
+        auth?.addAuthStateListener { fbAuth ->
+            _state.value = fbAuth.currentUser?.toAuthUser() ?: local.current()
         }
-        val listener = FirebaseAuth.AuthStateListener { trySend(it.currentUser?.toAuthUser()) }
-        a.addAuthStateListener(listener)
-        awaitClose { a.removeAuthStateListener(listener) }
     }
 
-    suspend fun signInAnonymously(): Result<AuthUser> = firebase {
-        auth!!.signInAnonymously().await().user?.toAuthUser()
-            ?: error("Anonymous sign-in returned no user")
+    /** True when a real Firebase project is available for Google sign-in / cloud. */
+    val isConfigured: Boolean get() = cloudAvailable()
+
+    val currentUser: AuthUser? get() = auth?.currentUser?.toAuthUser() ?: local.current()
+
+    // ---- sign-in methods ------------------------------------------------
+
+    suspend fun signInAnonymously(): Result<AuthUser> {
+        val user = local.signInGuest()
+        _state.value = user
+        // Best-effort: a cloud guest session enables the account tier + backup.
+        runCatching { auth?.signInAnonymously()?.await() }
+        return Result.success(user)
     }
 
-    suspend fun signInWithEmail(email: String, password: String): Result<AuthUser> = firebase {
-        auth!!.signInWithEmailAndPassword(email.trim(), password).await().user!!.toAuthUser()
+    suspend fun signInWithEmail(email: String, password: String): Result<AuthUser> {
+        val e = email.trim()
+        if (e.isBlank()) return fail("Enter your email address.")
+        val localResult = local.signIn(e, password)
+        if (localResult.isSuccess) {
+            _state.value = localResult.getOrThrow()
+            runCatching { auth?.signInWithEmailAndPassword(e, password)?.await() }
+            return localResult
+        }
+        if (cloudAvailable()) {
+            return firebase { auth!!.signInWithEmailAndPassword(e, password).await().user!!.toAuthUser() }
+                .onSuccess { _state.value = it }
+        }
+        return localResult
     }
 
-    suspend fun registerWithEmail(email: String, password: String): Result<AuthUser> = firebase {
-        auth!!.createUserWithEmailAndPassword(email.trim(), password).await().user!!.toAuthUser()
+    suspend fun registerWithEmail(email: String, password: String): Result<AuthUser> {
+        val e = email.trim()
+        if (e.isBlank() || !e.contains("@")) return fail("Enter a valid email address.")
+        if (password.length < 6) return fail("Password must be at least 6 characters.")
+        val result = local.register(e, password)
+        result.onSuccess { _state.value = it }
+        if (result.isSuccess) runCatching { auth?.createUserWithEmailAndPassword(e, password)?.await() }
+        return result
     }
 
-    suspend fun sendPasswordReset(email: String): Result<Unit> = firebaseUnit {
-        auth!!.sendPasswordResetEmail(email.trim()).await()
+    suspend fun sendPasswordReset(email: String): Result<Unit> {
+        val e = email.trim()
+        if (e.isBlank()) return Result.failure(IllegalStateException("Enter your email address."))
+        if (!cloudAvailable()) {
+            return Result.failure(
+                IllegalStateException("Cloud isn't configured — this device-only account signs in with its existing password.")
+            )
+        }
+        return firebaseUnit { auth!!.sendPasswordResetEmail(e).await() }
     }
 
     /** Links an anonymous account to email/password so progress is preserved. */
-    suspend fun linkEmail(email: String, password: String): Result<AuthUser> = firebase {
-        val user = auth!!.currentUser ?: error("Not signed in")
-        val cred = EmailAuthProvider.getCredential(email.trim(), password)
-        user.linkWithCredential(cred).await().user!!.toAuthUser()
+    suspend fun linkEmail(email: String, password: String): Result<AuthUser> {
+        val e = email.trim()
+        if (e.isBlank() || !e.contains("@")) return fail("Enter a valid email address.")
+        if (password.length < 6) return fail("Password must be at least 6 characters.")
+        val result = local.link(e, password)
+        result.onSuccess { _state.value = it }
+        if (result.isSuccess && cloudAvailable()) {
+            runCatching {
+                val user = auth!!.currentUser
+                val cred = EmailAuthProvider.getCredential(e, password)
+                if (user != null && user.isAnonymous) user.linkWithCredential(cred).await()
+            }
+        }
+        return result
     }
 
     /**
@@ -108,17 +147,21 @@ class AuthRepository(private val context: Context) {
     }
 
     /** Exchanges a Google ID token for a Firebase session (links anonymous accounts). */
-    suspend fun signInWithGoogleIdToken(idToken: String): Result<AuthUser> = firebase {
-        val credential = GoogleAuthProvider.getCredential(idToken, null)
-        val user = auth!!.currentUser
-        if (user != null && user.isAnonymous) {
-            user.linkWithCredential(credential).await().user!!.toAuthUser()
-        } else {
-            auth!!.signInWithCredential(credential).await().user!!.toAuthUser()
-        }
+    suspend fun signInWithGoogleIdToken(idToken: String): Result<AuthUser> {
+        if (!cloudAvailable()) return fail("Google sign-in needs a Firebase project — add a real google-services.json.")
+        return firebase {
+            val credential = GoogleAuthProvider.getCredential(idToken, null)
+            val user = auth!!.currentUser
+            if (user != null && user.isAnonymous) {
+                user.linkWithCredential(credential).await().user!!.toAuthUser()
+            } else {
+                auth!!.signInWithCredential(credential).await().user!!.toAuthUser()
+            }
+        }.onSuccess { _state.value = it }
     }
 
     fun signOut() {
+        local.signOut()
         runCatching { auth?.signOut() }
         runCatching {
             GoogleSignIn.getClient(
@@ -126,7 +169,16 @@ class AuthRepository(private val context: Context) {
                 GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN).build()
             ).signOut()
         }
+        _state.value = null
     }
+
+    // ---- internals ------------------------------------------------------
+
+    private fun initialUser(): AuthUser? =
+        runCatching { auth?.currentUser?.toAuthUser() }.getOrNull() ?: local.current()
+
+    private fun cloudAvailable(): Boolean =
+        auth != null && runCatching { FirebaseApp.getApps(context).isNotEmpty() }.getOrDefault(false)
 
     /** Reads the auto-generated OAuth client id if the real config provides one. */
     private fun googleWebClientId(context: Context): String? {
@@ -136,17 +188,18 @@ class AuthRepository(private val context: Context) {
         return if (id != 0) context.getString(id) else null
     }
 
-    private inline fun firebase(block: () -> AuthUser?): Result<AuthUser> = try {
-        if (auth == null || FirebaseApp.getApps(context).isEmpty()) {
-            error("Firebase is not configured (placeholder google-services.json)")
-        }
-        Result.success(block() ?: error("No user returned"))
+    private fun fail(message: String): Result<AuthUser> =
+        Result.failure(IllegalStateException(message))
+
+    private inline fun firebase(block: () -> AuthUser): Result<AuthUser> = try {
+        if (!cloudAvailable()) error("Firebase is not configured (placeholder google-services.json)")
+        Result.success(block())
     } catch (e: Exception) {
         Result.failure(IllegalStateException(readable(e)))
     }
 
     private inline fun firebaseUnit(block: () -> Unit): Result<Unit> = try {
-        if (auth == null) error("Firebase is not configured")
+        if (!cloudAvailable()) error("Firebase is not configured")
         Result.success(block())
     } catch (e: Exception) {
         Result.failure(IllegalStateException(readable(e)))

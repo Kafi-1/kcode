@@ -47,16 +47,23 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kafi.iptv.R
 import com.kafi.iptv.data.model.PlaylistType
 import com.kafi.iptv.data.model.TestReport
+import com.kafi.iptv.data.remote.MacPortalClient
 import com.kafi.iptv.data.remote.NetworkDiagnostics
+import com.kafi.iptv.data.remote.XtreamClient
 import com.kafi.iptv.di.appContainer
+import com.kafi.iptv.ui.components.ChannelListItem
+import com.kafi.iptv.ui.components.SectionHeader
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 
+/** A playable channel discovered by the Xtream / MAC testers. */
+private data class TestChannel(val name: String, val url: String, val logo: String?, val category: String?)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TesterScreen(kind: String, onBack: () -> Unit) {
+fun TesterScreen(kind: String, onBack: () -> Unit, onPlayUrl: (String) -> Unit = {}) {
     val container = LocalContext.current.appContainer()
     val repo = container.playlistRepository
     val scope = rememberCoroutineScope()
@@ -74,6 +81,7 @@ fun TesterScreen(kind: String, onBack: () -> Unit) {
 
     var busy by remember { mutableStateOf(false) }
     var report by remember { mutableStateOf<TestReport?>(null) }
+    var channels by remember { mutableStateOf<List<TestChannel>>(emptyList()) }
 
     val playlists by repo.observePlaylists().collectAsStateWithLifecycle(emptyList())
 
@@ -132,10 +140,27 @@ fun TesterScreen(kind: String, onBack: () -> Unit) {
         if (busy) return
         busy = true
         report = null
+        channels = emptyList()
         scope.launch {
             val result = when (kind) {
-                TesterKind.XTREAM.kind -> NetworkDiagnostics.testXtream(server.trim(), username.trim(), password)
-                TesterKind.MAC.kind -> NetworkDiagnostics.testMacPortal(portal.trim(), mac.trim())
+                TesterKind.XTREAM.kind -> {
+                    val r = NetworkDiagnostics.testXtream(server.trim(), username.trim(), password)
+                    channels = runCatching {
+                        XtreamClient.fetchLiveChannels(server.trim(), username.trim(), password)
+                    }.getOrDefault(emptyList()).map {
+                        TestChannel(it.name, it.streamUrl, it.logoUrl, it.category)
+                    }
+                    r
+                }
+                TesterKind.MAC.kind -> {
+                    val r = NetworkDiagnostics.testMacPortal(portal.trim(), mac.trim())
+                    channels = runCatching {
+                        MacPortalClient.fetchChannels(portal.trim(), mac.trim())
+                    }.getOrDefault(emptyList()).map {
+                        TestChannel(it.name, it.streamUrl, it.logoUrl, it.category)
+                    }
+                    r
+                }
                 TesterKind.PORT.kind -> NetworkDiagnostics.testPorts(server.trim())
                 TesterKind.M3U.kind -> NetworkDiagnostics.testM3u(url.trim())
                 TesterKind.HLS.kind -> NetworkDiagnostics.testHls(url.trim())
@@ -246,6 +271,26 @@ fun TesterScreen(kind: String, onBack: () -> Unit) {
             }
 
             report?.let { ReportCard(it) }
+
+            if (channels.isNotEmpty()) {
+                SectionHeader("Channels (${channels.size})")
+                channels.take(500).forEach { ch ->
+                    ChannelListItem(
+                        name = ch.name,
+                        subtitle = ch.category,
+                        logoUrl = ch.logo,
+                        onClick = { onPlayUrl(ch.url) }
+                    )
+                    Spacer(Modifier.height(6.dp))
+                }
+                if (channels.size > 500) {
+                    Text(
+                        "… +${channels.size - 500} more channels",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
 
             Spacer(Modifier.height(24.dp))
         }

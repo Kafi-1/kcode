@@ -216,6 +216,7 @@
     <string name="signed_in_anonymous">Signed in (anonymous)</string>
     <string name="signed_in_as">Signed in as %1$s</string>
     <string name="firebase_unconfigured">Firebase not configured — using placeholder google-services.json</string>
+    <string name="cloud_offline_info">Cloud isn\'t configured — email &amp; guest sign-in work offline on this device. Google sign-in and cloud backup need a Firebase project.</string>
     <string name="playlists_used">%1$d used</string>
     <string name="playlist_limit">Playlist limit: %1$s</string>
     <string name="unlimited">Unlimited</string>

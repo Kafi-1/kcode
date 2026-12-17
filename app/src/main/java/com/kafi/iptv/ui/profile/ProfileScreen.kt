@@ -222,22 +222,24 @@ fun ProfileScreen(onBack: () -> Unit) {
         ) {
             InfoCard {
                 Text(stringResource(R.string.auth_status), color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.SemiBold)
+                val status = when {
+                    user == null -> stringResource(R.string.not_signed_in)
+                    user?.isAnonymous == true -> stringResource(R.string.signed_in_anonymous)
+                    else -> stringResource(R.string.signed_in_as, user?.email ?: user?.uid ?: "")
+                }
+                InfoLine(stringResource(R.string.auth_status), status)
+                user?.uid?.let { InfoLine(stringResource(R.string.uid), it) }
+                user?.email?.let { InfoLine(stringResource(R.string.email), it) }
                 if (!vm.configured) {
-                    Text(stringResource(R.string.firebase_unconfigured), color = MaterialTheme.colorScheme.error)
-                } else {
-                    val status = when {
-                        user == null -> stringResource(R.string.not_signed_in)
-                        user?.isAnonymous == true -> stringResource(R.string.signed_in_anonymous)
-                        else -> stringResource(R.string.signed_in_as, user?.email ?: user?.uid ?: "")
-                    }
-                    InfoLine(stringResource(R.string.auth_status), status)
-                    user?.uid?.let { InfoLine(stringResource(R.string.uid), it) }
-                    user?.email?.let { InfoLine(stringResource(R.string.email), it) }
+                    Text(
+                        stringResource(R.string.cloud_offline_info),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall
+                    )
                 }
             }
 
-            if (vm.configured) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (user == null) {
                         Button(
                             onClick = { vm.signInAnonymously() },
@@ -279,7 +281,6 @@ fun ProfileScreen(onBack: () -> Unit) {
                         ) { Text(stringResource(R.string.sign_out)) }
                     }
                 }
-            }
 
             InfoCard {
                 InfoLine(stringResource(R.string.account_tier), tier.name)

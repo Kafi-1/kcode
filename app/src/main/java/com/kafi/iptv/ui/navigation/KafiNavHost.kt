@@ -127,7 +127,11 @@ fun KafiAppRoot() {
                     arguments = listOf(navArgument(Routes.ARG_TESTER_KIND) { type = NavType.StringType })
                 ) { entry ->
                     val kind = entry.arguments?.getString(Routes.ARG_TESTER_KIND) ?: return@composable
-                    TesterScreen(kind = kind, onBack = { navController.popBackStack() })
+                    TesterScreen(
+                        kind = kind,
+                        onBack = { navController.popBackStack() },
+                        onPlayUrl = { navController.navigate(Routes.directTester(it)) }
+                    )
                 }
                 composable(
                     Routes.DIRECT_TESTER,
