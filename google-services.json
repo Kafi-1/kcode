@@ -1,6 +1,7 @@
 {
   "project_info": {
     "project_number": "871463061894",
+    "firebase_url": "https://k-code-a715f-default-rtdb.firebaseio.com",
     "project_id": "k-code-a715f",
     "storage_bucket": "k-code-a715f.firebasestorage.app"
   },
@@ -12,7 +13,20 @@
           "package_name": "com.kcode.kafi.dev.bd.app"
         }
       },
-      "oauth_client": [],
+      "oauth_client": [
+        {
+          "client_id": "871463061894-l4ra62475vhbupfuumg9hl2ijtff7ugt.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.kcode.kafi.dev.bd.app",
+            "certificate_hash": "c1a21ff91f9d021988e98d52b604138a462c8c7d"
+          }
+        },
+        {
+          "client_id": "871463061894-7lusvmtog00m3j5fblbh7g00t4mghfmo.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
       "api_key": [
         {
           "current_key": "AIzaSyCLIndF9hpfEyOrDetg5Cd1Pf2YpCZNbPE"
@@ -20,7 +34,12 @@
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": []
+          "other_platform_oauth_client": [
+            {
+              "client_id": "871463061894-7lusvmtog00m3j5fblbh7g00t4mghfmo.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
         }
       }
     }
