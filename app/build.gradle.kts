@@ -19,9 +19,23 @@ android {
         vectorDrawables { useSupportLibrary = true }
     }
 
+    // A fixed debug keystore checked into the repo so CI-built APKs always share
+    // the same signing certificate. Google Sign-in / Firebase SHA-1 registration
+    // needs a stable fingerprint — the randomly generated per-run debug key does
+    // not provide one. This key signs debug builds only.
+    signingConfigs {
+        create("ciDebug") {
+            storeFile = file("ci-debug.keystore")
+            storePassword = "android"
+            keyAlias = "kafici"
+            keyPassword = "android"
+        }
+    }
+
     buildTypes {
         debug {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("ciDebug")
         }
         release {
             isMinifyEnabled = false

@@ -46,23 +46,10 @@ jobs:
       - name: Build debug APK
         run: ./gradlew assembleDebug --stacktrace --no-daemon
 
-      - name: TEMP generate fixed CI keystore
-        run: |
-          KS="$GITHUB_WORKSPACE/ci-debug.keystore"
-          keytool -genkeypair -v -keystore "$KS" -alias kafici -keyalg RSA -keysize 2048 \
-            -validity 10000 -storepass android -keypass android \
-            -dname "CN=Kafi Debug, O=Kafi, L=Dhaka, C=BD"
-          echo "=== generated keystore fingerprints ==="
-          keytool -list -v -keystore "$KS" -alias kafici -storepass android | grep -E "SHA1:|SHA256:|Owner:"
-          echo "B64_START"
-          base64 -w0 "$KS"
-          echo
-          echo "B64_END"
-
       - name: Debug keystore fingerprints
         run: |
-          echo "=== debug keystore fingerprints (for Firebase SHA-1/256 registration) ==="
-          keytool -list -v -keystore "$HOME/.android/debug.keystore" -alias androiddebugkey -storepass android -keypass android || true
+          echo "=== fixed keystore fingerprints (for Firebase SHA-1/256 registration) ==="
+          keytool -list -v -keystore "app/ci-debug.keystore" -alias kafici -storepass android -keypass android || true
           echo "=== apksigner signer (what shipped in the built APK) ==="
           APK=$(ls app/build/outputs/apk/debug/*.apk | head -1)
           if [ -n "$APK" ]; then
