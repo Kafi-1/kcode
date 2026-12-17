@@ -9,6 +9,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -43,17 +45,24 @@ fun KafiAppRoot() {
     val container = LocalContext.current.appContainer()
     val settings by container.settingsRepository.settings
         .collectAsStateWithLifecycle(initialValue = AppSettings())
+    val authUser by container.authRepository.authState
+        .collectAsStateWithLifecycle(initialValue = null)
 
     KafiTheme(themeMode = settings.themeMode) {
         val navController = rememberNavController()
         val backStackEntry by navController.currentBackStackEntryAsState()
         val currentRoute = backStackEntry?.destination?.route
 
-        LaunchedEffect(settings.autoBackup) {
-            if (settings.autoBackup) {
-                runCatching {
-                    val history = container.testHistoryStore.history.first()
-                    container.playlistSyncRepository.backupAll(history)
+        // Auto-sync the signed-in user's data to Firestore: once on open/sign-in,
+        // then again (debounced) whenever their playlists change.
+        LaunchedEffect(settings.autoBackup, authUser?.uid) {
+            if (settings.autoBackup && authUser != null) {
+                container.playlistRepository.observePlaylists().collectLatest {
+                    delay(2000)
+                    runCatching {
+                        val history = container.testHistoryStore.history.first()
+                        container.playlistSyncRepository.backupAll(history)
+                    }
                 }
             }
         }

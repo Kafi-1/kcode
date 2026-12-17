@@ -21,7 +21,7 @@ data class AppSettings(
     val autoReconnect: Boolean = true,
     val rememberLastChannel: Boolean = true,
     val historyLimit: Int = 100,
-    val autoBackup: Boolean = false
+    val autoBackup: Boolean = true
 )
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "kafi_settings")
@@ -39,7 +39,7 @@ class SettingsRepository(context: Context) {
             autoReconnect = p[KEY_RECONNECT] ?: true,
             rememberLastChannel = p[KEY_REMEMBER] ?: true,
             historyLimit = p[KEY_HISTORY] ?: 100,
-            autoBackup = p[KEY_AUTO_BACKUP] ?: false
+            autoBackup = p[KEY_AUTO_BACKUP] ?: true
         )
     }
 
