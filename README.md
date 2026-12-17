@@ -58,7 +58,7 @@ This project is designed to be built in CI (no local Android SDK required).
 2. GitHub Actions runs automatically on push (see `.github/workflows/build.yml`).
    The workflow: sets up JDK 17 + the Android SDK, generates the Gradle wrapper
    (`gradle wrapper --gradle-version 8.9`), then runs `./gradlew assembleDebug`.
-3. When the run finishes, download the **app-debug** artifact from the run summary.
+3. When the run finishes, download the **kafi-iptv-debug-apk** artifact from the run summary.
 
 The built APK path inside the workspace is:
 
@@ -72,6 +72,30 @@ app/build/outputs/apk/debug/app-debug.apk
 gradle wrapper --gradle-version 8.9
 ./gradlew assembleDebug
 ```
+
+## Signing & Firebase fingerprints (fixed — never changes)
+
+Debug builds are signed with a **fixed keystore** committed at
+`app/ci-debug.keystore` (alias `kafici`), wired up in `app/build.gradle.kts`
+(`signingConfigs.ciDebug`). Because the key is committed to the repo, **every
+future update of this app is signed with the same certificate**. The fingerprints
+below are therefore stable and **must stay the same for all releases/updates**:
+
+| Type | Fingerprint |
+|------|-------------|
+| **SHA-1** | `C1:A2:1F:F9:1F:9D:02:19:88:E9:8D:52:B6:04:13:8A:46:2C:8C:7D` |
+| **SHA-256** | `3E:E4:79:AA:AC:4F:8F:E4:7C:0B:A2:C1:D9:85:F5:AD:4E:73:0E:00:43:62:9C:8F:35:73:F2:0D:43:13:E7:2D` |
+
+> **Rule:** every new version / update of this app keeps the **same SHA-1 and
+> SHA-256**. Register the SHA-1 above once in Firebase Console
+> (Project settings → Your apps → Add fingerprint) and it never needs to change
+> again. Do **not** regenerate or replace `app/ci-debug.keystore`.
+
+The CI "Debug keystore fingerprints" step prints both values on every run so you
+can confirm they still match. When the signing key first changed from the
+random per-run debug key to this fixed one, install the new APK by **uninstalling
+the old app first** (otherwise Android rejects the update with a signature
+mismatch).
 
 ## Toolchain
 
