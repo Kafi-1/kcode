@@ -432,15 +432,16 @@ private fun StatusFilterRow(
     downCount: Int,
     onSelect: (String) -> Unit
 ) {
+    val filters = listOf(
+        "all" to stringResource(R.string.filter_all),
+        "live" to stringResource(R.string.live_count, liveCount),
+        "down" to stringResource(R.string.down_count, downCount)
+    )
     LazyRow(
         contentPadding = PaddingValues(vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        listOf(
-            "all" to stringResource(R.string.filter_all),
-            "live" to stringResource(R.string.live_count, liveCount),
-            "down" to stringResource(R.string.down_count, downCount)
-        ).forEach { (key, label) ->
+        filters.forEach { (key, label) ->
             item(key = key) {
                 FilterChip(
                     selected = statusFilter == key,
