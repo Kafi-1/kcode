@@ -136,6 +136,7 @@ fun TesterScreen(kind: String, onBack: () -> Unit) {
             val result = when (kind) {
                 TesterKind.XTREAM.kind -> NetworkDiagnostics.testXtream(server.trim(), username.trim(), password)
                 TesterKind.MAC.kind -> NetworkDiagnostics.testMacPortal(portal.trim(), mac.trim())
+                TesterKind.PORT.kind -> NetworkDiagnostics.testPorts(server.trim())
                 TesterKind.M3U.kind -> NetworkDiagnostics.testM3u(url.trim())
                 TesterKind.HLS.kind -> NetworkDiagnostics.testHls(url.trim())
                 TesterKind.TS.kind -> NetworkDiagnostics.testMpegTs(url.trim())
@@ -184,6 +185,14 @@ fun TesterScreen(kind: String, onBack: () -> Unit) {
                 TesterKind.MAC.kind -> {
                     TesterField(portal, { portal = it }, stringResource(R.string.portal_url), KeyboardType.Uri)
                     TesterField(mac, { mac = it }, stringResource(R.string.mac_address))
+                }
+                TesterKind.PORT.kind -> {
+                    TesterField(server, { server = it }, stringResource(R.string.server_host), KeyboardType.Uri)
+                    Text(
+                        stringResource(R.string.tester_port_hint),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall
+                    )
                 }
                 TesterKind.M3U.kind, TesterKind.HLS.kind, TesterKind.TS.kind, TesterKind.MP4.kind, TesterKind.MP3.kind -> {
                     TesterField(url, { url = it }, "Stream URL", KeyboardType.Uri)

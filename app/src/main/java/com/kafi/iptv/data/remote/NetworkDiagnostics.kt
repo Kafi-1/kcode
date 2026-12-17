@@ -75,7 +75,7 @@ object NetworkDiagnostics {
 
     suspend fun testDirectUrl(url: String): TestReport {
         val p = probe(url)
-        val detected = detectFormat(p)
+        val detected = detectFormat(url, p)
         return TestReport(
             title = "Direct Stream URL",
             success = p.ok,
@@ -201,6 +201,34 @@ object NetworkDiagnostics {
         }
     }
 
+    suspend fun testPorts(input: String): TestReport {
+        val start = System.nanoTime()
+        val host = PortChecker.hostOf(input)
+        if (host == null) {
+            return TestReport(
+                title = "Server Port Tester",
+                success = false,
+                responseTimeMs = (System.nanoTime() - start) / 1_000_000,
+                lines = listOf("Invalid host or URL: ${redact(input)}")
+            )
+        }
+        val results = PortChecker.scan(input)
+        val open = results.filter { it.open }
+        return TestReport(
+            title = "Server Port Tester",
+            success = open.isNotEmpty(),
+            responseTimeMs = (System.nanoTime() - start) / 1_000_000,
+            lines = buildList {
+                add("Host: $host")
+                add("Scanned: ${results.size} ports")
+                add("Open: ${if (open.isEmpty()) "none" else open.joinToString { it.port.toString() }}")
+                results.forEach {
+                    add(" • ${it.port}: ${if (it.open) "open (${it.ms} ms)" else "closed / timeout"}")
+                }
+            }
+        )
+    }
+
     fun accountLines(info: com.kafi.iptv.data.model.AccountInfo): List<String> = buildList {
         add("Provider: ${info.provider}")
         info.accountId?.let { add("Account: $it") }
@@ -219,14 +247,16 @@ object NetworkDiagnostics {
 
     // ---- helpers ---------------------------------------------------------
 
-    private fun detectFormat(p: Probe): String {
+    private fun detectFormat(url: String, p: Probe): String {
+        val path = url.substringBefore('?').substringBefore('#').lowercase()
         val ct = p.contentType?.lowercase().orEmpty()
         val body = p.body?.take(64)?.trimStart().orEmpty()
         return when {
-            ct.contains("mpegurl") || body.startsWith("#EXTM3U") -> "HLS (.m3u8)"
-            ct.contains("mp2t") -> "MPEG-TS (.ts)"
-            ct.contains("mp4") || body.contains("ftyp") -> "MP4"
-            ct.contains("audio/mpeg") || ct.contains("audio/mp3") || body.startsWith("ID3") -> "MP3"
+            path.endsWith(".mpd") || ct.contains("dash") || ct.contains("mpd") -> "DASH (.mpd)"
+            path.endsWith(".m3u8") || ct.contains("mpegurl") || body.startsWith("#EXTM3U") -> "HLS (.m3u8)"
+            path.endsWith(".mp3") || ct.contains("audio/mpeg") || ct.contains("audio/mp3") || body.startsWith("ID3") -> "MP3 (audio)"
+            path.endsWith(".mp4") || ct.contains("mp4") || body.contains("ftyp") -> "MP4 (video)"
+            path.endsWith(".ts") || ct.contains("mp2t") -> "MPEG-TS (.ts)"
             ct.contains("video") -> "Video"
             ct.contains("audio") -> "Audio"
             else -> "Unknown"

@@ -40,6 +40,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,24 +70,26 @@ import com.kafi.iptv.data.model.TestReport
 import com.kafi.iptv.data.remote.NetworkDiagnostics
 import com.kafi.iptv.di.appContainer
 import com.kafi.iptv.player.PlayerController
+import com.kafi.iptv.player.StreamKind
 import kotlinx.coroutines.launch
 
 @OptIn(UnstableApi::class)
 @androidx.compose.material3.ExperimentalMaterial3Api
 @Composable
-fun DirectUrlTesterScreen(onBack: () -> Unit) {
+fun DirectUrlTesterScreen(onBack: () -> Unit, initialUrl: String = "") {
     val context = LocalContext.current
     val container = context.appContainer()
     val scope = rememberCoroutineScope()
     val view = LocalView.current
 
-    var url by remember { mutableStateOf("") }
+    var url by remember { mutableStateOf(initialUrl) }
     var report by remember { mutableStateOf<TestReport?>(null) }
     var diagnosing by remember { mutableStateOf(false) }
     var playing by remember { mutableStateOf(false) }
     var buffering by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
     var trackInfo by remember { mutableStateOf("—") }
+    var kindLabel by remember { mutableStateOf("—") }
     var fullscreen by remember { mutableStateOf(false) }
 
     var queueText by remember { mutableStateOf("") }
@@ -157,7 +160,9 @@ fun DirectUrlTesterScreen(onBack: () -> Unit) {
         if (url.isBlank()) return
         errorText = null
         trackInfo = "Loading…"
-        controller.play(url.trim())
+        val kind = StreamKind.detect(url.trim())
+        kindLabel = kind.label
+        controller.play(url.trim(), mimeType = kind.mimeType)
     }
 
     fun loadQueue() {
@@ -174,6 +179,11 @@ fun DirectUrlTesterScreen(onBack: () -> Unit) {
         queueIndex = index
         url = queue[index]
         play()
+    }
+
+    // Auto-start when opened with a pre-filled URL (e.g. from the Stream Finder).
+    LaunchedEffect(Unit) {
+        if (url.isNotBlank()) play()
     }
 
     Scaffold(
@@ -291,7 +301,8 @@ fun DirectUrlTesterScreen(onBack: () -> Unit) {
                 }
 
                 Text(
-                    stringResource(R.string.tracks) + ": " + trackInfo,
+                    stringResource(R.string.stream_type) + ": " + kindLabel + "  •  " +
+                        stringResource(R.string.tracks) + ": " + trackInfo,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

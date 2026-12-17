@@ -24,7 +24,9 @@ import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Router
+import androidx.compose.material.icons.filled.SettingsEthernet
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.TravelExplore
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -61,10 +63,13 @@ enum class TesterKind(
     val title: String,
     val subtitle: String,
     val icon: ImageVector,
-    val direct: Boolean = false
+    val direct: Boolean = false,
+    val finder: Boolean = false
 ) {
     XTREAM("XTREAM", "Xtream Codes Tester", "Server + login → account & channels", Icons.Filled.Cloud),
     MAC("MAC", "MAC Portal Tester", "Portal URL + MAC handshake", Icons.Filled.Router),
+    PORT("PORT", "Server Port Tester", "Scan common IPTV server ports", Icons.Filled.SettingsEthernet),
+    FINDER("FINDER", "Stream Finder", "Capture video streams from a web page", Icons.Filled.TravelExplore, finder = true),
     M3U("M3U", "M3U / M3U8 Tester", "Fetch and parse a playlist URL", Icons.AutoMirrored.Filled.PlaylistPlay),
     HLS("HLS", "HLS Stream Tester", "Validate an .m3u8 stream", Icons.Filled.PlayCircle),
     TS("TS", "MPEG-TS Tester", "Validate a .ts live stream", Icons.Filled.Movie),
@@ -80,7 +85,8 @@ enum class TesterKind(
 fun TestingCenterScreen(
     onBack: (() -> Unit)? = null,
     onOpenTester: (kind: String) -> Unit,
-    onOpenDirect: () -> Unit
+    onOpenDirect: () -> Unit,
+    onOpenFinder: () -> Unit = {}
 ) {
     val container = LocalContext.current.appContainer()
     val history by container.testHistoryStore.history.collectAsStateWithLifecycle(emptyList())
@@ -118,7 +124,13 @@ fun TestingCenterScreen(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
                         .background(MaterialTheme.colorScheme.surfaceContainer)
-                        .clickable { if (tester.direct) onOpenDirect() else onOpenTester(tester.kind) }
+                        .clickable {
+                            when {
+                                tester.direct -> onOpenDirect()
+                                tester.finder -> onOpenFinder()
+                                else -> onOpenTester(tester.kind)
+                            }
+                        }
                         .padding(16.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {

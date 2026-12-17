@@ -19,7 +19,12 @@ import com.kafi.iptv.data.export.PlaylistExporter
 import com.kafi.iptv.data.security.CredentialVault
 import com.kafi.iptv.util.StableIds
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
@@ -69,6 +74,39 @@ class PlaylistRepository(
     /** Quick live/down probe for a single channel. */
     suspend fun isChannelLive(channel: ChannelEntity): Boolean =
         HttpClientProvider.isReachable(channel.streamUrl, channel.userAgent, channel.referer)
+
+    /**
+     * Probes many channels with bounded concurrency (default 20 sockets at a
+     * time) and streams partial results via [onProgress] as they come in, so a
+     * big playlist never blocks or floods the device all at once.
+     */
+    suspend fun probeStatuses(
+        channels: List<ChannelEntity>,
+        concurrency: Int = 20,
+        onProgress: (Map<Long, Boolean>) -> Unit = {}
+    ): Unit = withContext(Dispatchers.IO) {
+        if (channels.isEmpty()) {
+            onProgress(emptyMap())
+            return@withContext
+        }
+        val gate = Semaphore(concurrency.coerceAtLeast(1))
+        val acc = HashMap<Long, Boolean>()
+        var done = 0
+        coroutineScope {
+            channels.map { ch ->
+                async(Dispatchers.IO) {
+                    val live = gate.withPermit { isChannelLive(ch) }
+                    var snapshot: Map<Long, Boolean>? = null
+                    synchronized(acc) {
+                        acc[ch.id] = live
+                        done++
+                        if (done % 5 == 0 || done == channels.size) snapshot = acc.toMap()
+                    }
+                    snapshot?.let(onProgress)
+                }
+            }.awaitAll()
+        }
+    }
 
     // ---- Import (5 formats) ---------------------------------------------
 

@@ -109,7 +109,8 @@ object XtreamClient {
         val base = normalizeServer(serverUrl)
         val api = apiBase(base, username, password)
         val json = JSONObject(HttpClientProvider.getString(api))
-        val user = json.optJSONObject("user_info") ?: JSONObject()
+        val user = json.optJSONObject("user_info")
+            ?: throw java.io.IOException("Invalid Xtream response: missing user_info")
         val server = json.optJSONObject("server_info") ?: JSONObject()
 
         val isTrial = user.opt("is_trial").asBool()

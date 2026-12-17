@@ -1,12 +1,15 @@
 package com.kafi.iptv.data.auth
 
-import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import com.google.android.gms.auth.api.signin.GoogleSignIn
+import com.google.android.gms.auth.api.signin.GoogleSignInClient
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions
+import com.google.android.gms.common.api.ApiException
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.EmailAuthProvider
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import kotlinx.coroutines.channels.awaitClose
@@ -72,21 +75,46 @@ class AuthRepository(private val context: Context) {
         user.linkWithCredential(cred).await().user!!.toAuthUser()
     }
 
-    suspend fun signInWithGoogle(activity: Activity): Result<AuthUser> = firebase {
-        val clientId = googleWebClientId(activity)
+    /**
+     * Builds the interactive Google client, or null when the app has no Web OAuth
+     * client id (google-services.json `oauth_client` is empty). Without one no ID
+     * token can ever be issued, so callers should show a setup message instead.
+     */
+    fun googleSignInClient(context: Context): GoogleSignInClient? {
+        val clientId = googleWebClientId(context) ?: return null
         val options = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
-            .apply { if (!clientId.isNullOrBlank()) requestIdToken(clientId) }
+            .requestIdToken(clientId)
             .requestEmail()
             .build()
-        val client = GoogleSignIn.getClient(activity, options)
-        val account = client.silentSignIn().await()
-        val idToken = account?.idToken ?: error("Google sign-in returned no ID token")
+        return GoogleSignIn.getClient(context, options)
+    }
+
+    /** Extracts a Google ID token from the sign-in activity result. */
+    fun googleIdTokenFromResult(data: Intent?): Result<String> = try {
+        val account = GoogleSignIn.getSignedInAccountFromIntent(data)
+            .getResult(ApiException::class.java)
+        val token = account?.idToken
+        if (token.isNullOrBlank()) {
+            Result.failure(
+                IllegalStateException(
+                    "Google returned no ID token — add a Web OAuth client in Firebase and regenerate google-services.json."
+                )
+            )
+        } else {
+            Result.success(token)
+        }
+    } catch (e: ApiException) {
+        Result.failure(IllegalStateException(readable(e)))
+    }
+
+    /** Exchanges a Google ID token for a Firebase session (links anonymous accounts). */
+    suspend fun signInWithGoogleIdToken(idToken: String): Result<AuthUser> = firebase {
         val credential = GoogleAuthProvider.getCredential(idToken, null)
         val user = auth!!.currentUser
         if (user != null && user.isAnonymous) {
             user.linkWithCredential(credential).await().user!!.toAuthUser()
         } else {
-            auth.signInWithCredential(credential).await().user!!.toAuthUser()
+            auth!!.signInWithCredential(credential).await().user!!.toAuthUser()
         }
     }
 
@@ -108,16 +136,50 @@ class AuthRepository(private val context: Context) {
         return if (id != 0) context.getString(id) else null
     }
 
-    private inline fun firebase(block: () -> AuthUser?): Result<AuthUser> = runCatching {
+    private inline fun firebase(block: () -> AuthUser?): Result<AuthUser> = try {
         if (auth == null || FirebaseApp.getApps(context).isEmpty()) {
             error("Firebase is not configured (placeholder google-services.json)")
         }
-        block() ?: error("No user returned")
+        Result.success(block() ?: error("No user returned"))
+    } catch (e: Exception) {
+        Result.failure(IllegalStateException(readable(e)))
     }
 
-    private inline fun firebaseUnit(block: () -> Unit): Result<Unit> = runCatching {
+    private inline fun firebaseUnit(block: () -> Unit): Result<Unit> = try {
         if (auth == null) error("Firebase is not configured")
-        block()
+        Result.success(block())
+    } catch (e: Exception) {
+        Result.failure(IllegalStateException(readable(e)))
+    }
+
+    /** Turns Firebase/Google error codes into actionable messages for the UI. */
+    private fun readable(e: Throwable): String = when (e) {
+        is FirebaseAuthException -> when (e.errorCode) {
+            "operation-not-allowed" ->
+                "This sign-in method is disabled. Firebase Console → Authentication → Sign-in method: enable Email/Password and Google."
+            "invalid-email" -> "That email address is not valid."
+            "user-not-found" -> "No account exists for that email."
+            "wrong-password", "invalid-credential", "invalid-login-credentials" ->
+                "Wrong email or password."
+            "email-already-in-use" -> "That email is already registered — use Sign in instead."
+            "weak-password" -> "Password must be at least 6 characters."
+            "network-request-failed" -> "Network error — check your internet connection."
+            "too-many-requests" -> "Too many attempts — wait a moment and try again."
+            "api-key-not-valid", "invalid-api-key" ->
+                "Firebase API key rejected — check the API key restrictions and this app's SHA-1 in Google Cloud."
+            "firebase-app-check-token-is-invalid", "app-check-token-request-failed" ->
+                "App Check blocked this request — register the debug token or turn off App Check enforcement in Firebase Console while testing."
+            "user-disabled" -> "This account has been disabled."
+            else -> "Auth error (${e.errorCode}): ${e.message}"
+        }
+        is ApiException -> when (e.statusCode) {
+            10 -> "Google sign-in misconfigured (DEVELOPER_ERROR) — add this app's SHA-1 + a Web OAuth client in Firebase Console, then rebuild."
+            7, 8 -> "Network error during Google sign-in."
+            12500 -> "Google sign-in failed — verify the SHA-1 and OAuth client in Firebase."
+            12501 -> "Google sign-in cancelled."
+            else -> "Google sign-in failed (code ${e.statusCode})."
+        }
+        else -> e.message ?: "Auth failed"
     }
 
     private fun FirebaseUser.toAuthUser() =

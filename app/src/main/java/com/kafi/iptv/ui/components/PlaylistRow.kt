@@ -14,6 +14,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
@@ -49,6 +50,8 @@ fun PlaylistRow(
     onClick: () -> Unit,
     onRefresh: () -> Unit,
     onEdit: () -> Unit,
+    onRename: () -> Unit,
+    onManage: () -> Unit,
     onSetActive: () -> Unit,
     onAutoUpdate: (AutoUpdateMode) -> Unit,
     onDelete: () -> Unit,
@@ -157,6 +160,15 @@ fun PlaylistRow(
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.auto_update)) },
                     onClick = { menuOpen = false; showAutoUpdate = true }
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.rename)) },
+                    onClick = { menuOpen = false; onRename() }
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.playlist_details)) },
+                    leadingIcon = { Icon(Icons.Filled.Info, null) },
+                    onClick = { menuOpen = false; onManage() }
                 )
                 DropdownMenuItem(
                     text = { Text("Edit channels") },

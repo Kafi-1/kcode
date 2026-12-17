@@ -30,8 +30,10 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -57,6 +59,8 @@ import com.kafi.iptv.ui.components.ChannelLogo
 import com.kafi.iptv.ui.components.EmptyState
 import com.kafi.iptv.ui.components.PlaylistRow
 import com.kafi.iptv.ui.components.SectionHeader
+import com.kafi.iptv.ui.playlists.ManagePlaylistDialog
+import com.kafi.iptv.ui.playlists.RenamePlaylistDialog
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
@@ -83,6 +87,20 @@ class HomeViewModel(container: AppContainer) : ViewModel() {
     fun delete(id: Long) = viewModelScope.launch { repo.deletePlaylist(id) }
 
     fun setActive(id: Long) = viewModelScope.launch { repo.setActive(id) }
+
+    fun rename(playlist: PlaylistEntity, name: String) = viewModelScope.launch {
+        repo.renamePlaylist(playlist, name)
+    }
+
+    fun updateMeta(
+        playlist: PlaylistEntity,
+        name: String,
+        source: String?,
+        username: String?,
+        password: String?
+    ) = viewModelScope.launch {
+        repo.updatePlaylist(playlist, name, source, username, password)
+    }
 
     fun setAutoUpdate(id: Long, mode: AutoUpdateMode) = viewModelScope.launch {
         repo.setAutoUpdateMode(id, mode)
@@ -116,6 +134,27 @@ fun HomeScreen(
     val history by vm.history.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
+
+    var renameTarget by remember { mutableStateOf<PlaylistEntity?>(null) }
+    var manageTarget by remember { mutableStateOf<PlaylistEntity?>(null) }
+
+    renameTarget?.let { p ->
+        RenamePlaylistDialog(
+            currentName = p.name,
+            onDismiss = { renameTarget = null },
+            onConfirm = { vm.rename(p, it); renameTarget = null }
+        )
+    }
+    manageTarget?.let { p ->
+        ManagePlaylistDialog(
+            playlist = p,
+            onDismiss = { manageTarget = null },
+            onConfirm = { name, source, username, password ->
+                vm.updateMeta(p, name, source, username, password)
+                manageTarget = null
+            }
+        )
+    }
 
     LaunchedEffect(message) {
         message?.let { snackbar.showSnackbar(it); vm.clearMessage() }
@@ -193,6 +232,8 @@ fun HomeScreen(
                     onClick = { onOpenPlaylist(playlist.id) },
                     onRefresh = { vm.refresh(playlist.id) },
                     onEdit = { onOpenEditor(playlist.id) },
+                    onRename = { renameTarget = playlist },
+                    onManage = { manageTarget = playlist },
                     onSetActive = { vm.setActive(playlist.id) },
                     onAutoUpdate = { vm.setAutoUpdate(playlist.id, it) },
                     onDelete = { vm.delete(playlist.id) },

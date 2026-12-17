@@ -1,6 +1,7 @@
 package com.kafi.iptv.ui.profile
 
-import android.app.Activity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -82,7 +83,14 @@ class ProfileViewModel(private val container: AppContainer) : ViewModel() {
     fun register(email: String, password: String) = doAuth { auth.registerWithEmail(email, password) }
     fun reset(email: String) = doAuthUnit { auth.sendPasswordReset(email) }
     fun link(email: String, password: String) = doAuth { auth.linkEmail(email, password) }
-    fun signInWithGoogle(activity: Activity) = doAuth { auth.signInWithGoogle(activity) }
+    fun signInWithGoogleToken(token: String) = doAuth { auth.signInWithGoogleIdToken(token) }
+
+    fun handleGoogleResult(result: Result<String>) {
+        result.onSuccess { token -> signInWithGoogleToken(token) }
+            .onFailure { message.value = it.message ?: "Google sign-in failed" }
+    }
+
+    fun showError(m: String) { message.value = m }
 
     fun signOut() {
         auth.signOut()
@@ -133,6 +141,13 @@ fun ProfileScreen(onBack: () -> Unit) {
     val busy by vm.busy.collectAsStateWithLifecycle()
     val messageFlow by vm.message.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
+
+    val googleClient = remember { container.authRepository.googleSignInClient(context) }
+    val googleLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        vm.handleGoogleResult(container.authRepository.googleIdTokenFromResult(result.data))
+    }
 
     var showEmail by remember { mutableStateOf(false) }
     var email by remember { mutableStateOf("") }
@@ -246,8 +261,13 @@ fun ProfileScreen(onBack: () -> Unit) {
                     }
                     OutlinedButton(
                         onClick = {
-                            val activity = context as? Activity
-                            if (activity != null) vm.signInWithGoogle(activity) else vm.message.value = "No activity"
+                            if (googleClient == null) {
+                                vm.showError(
+                                    "Google sign-in isn't configured: add a Web OAuth client + this app's SHA-1 in Firebase Console, then regenerate google-services.json."
+                                )
+                            } else {
+                                googleLauncher.launch(googleClient.signInIntent)
+                            }
                         },
                         enabled = !busy,
                         modifier = Modifier.fillMaxWidth()

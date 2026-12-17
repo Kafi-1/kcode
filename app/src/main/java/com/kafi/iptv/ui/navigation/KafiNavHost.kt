@@ -23,9 +23,11 @@ import com.kafi.iptv.ui.builder.PlaylistBuilderScreen
 import com.kafi.iptv.ui.editor.EditorHomeScreen
 import com.kafi.iptv.ui.editor.EditorScreen
 import com.kafi.iptv.ui.favorites.FavoritesScreen
+import com.kafi.iptv.ui.finder.StreamFinderScreen
 import com.kafi.iptv.ui.home.HomeScreen
 import com.kafi.iptv.ui.player.PlayerScreen
 import com.kafi.iptv.ui.playlists.AddPlaylistScreen
+import com.kafi.iptv.ui.playlists.ChannelStatusScreen
 import com.kafi.iptv.ui.playlists.PlaylistDetailScreen
 import com.kafi.iptv.ui.profile.ProfileScreen
 import com.kafi.iptv.ui.search.SearchScreen
@@ -116,7 +118,8 @@ fun KafiAppRoot() {
                 composable(Routes.TESTING) {
                     TestingCenterScreen(
                         onOpenTester = { navController.navigate(Routes.tester(it)) },
-                        onOpenDirect = { navController.navigate(Routes.DIRECT_TESTER) }
+                        onOpenDirect = { navController.navigate(Routes.directTester()) },
+                        onOpenFinder = { navController.navigate(Routes.FINDER) }
                     )
                 }
                 composable(
@@ -126,8 +129,25 @@ fun KafiAppRoot() {
                     val kind = entry.arguments?.getString(Routes.ARG_TESTER_KIND) ?: return@composable
                     TesterScreen(kind = kind, onBack = { navController.popBackStack() })
                 }
-                composable(Routes.DIRECT_TESTER) {
-                    DirectUrlTesterScreen(onBack = { navController.popBackStack() })
+                composable(
+                    Routes.DIRECT_TESTER,
+                    arguments = listOf(
+                        navArgument(Routes.ARG_URL) {
+                            type = NavType.StringType
+                            defaultValue = ""
+                        }
+                    )
+                ) { entry ->
+                    DirectUrlTesterScreen(
+                        onBack = { navController.popBackStack() },
+                        initialUrl = entry.arguments?.getString(Routes.ARG_URL).orEmpty()
+                    )
+                }
+                composable(Routes.FINDER) {
+                    StreamFinderScreen(
+                        onBack = { navController.popBackStack() },
+                        onPlay = { navController.navigate(Routes.directTester(it)) }
+                    )
                 }
                 composable(Routes.ADD_PLAYLIST) {
                     AddPlaylistScreen(
@@ -150,8 +170,20 @@ fun KafiAppRoot() {
                         playlistId = id,
                         onBack = { navController.popBackStack() },
                         onOpenEditor = { navController.navigate(Routes.editor(it)) },
+                        onOpenStatus = { navController.navigate(Routes.channelStatus(it)) },
                         onPlay = ::openPlayer,
                         onDeleted = { navController.popBackStack() }
+                    )
+                }
+                composable(
+                    Routes.CHANNEL_STATUS,
+                    arguments = listOf(navArgument(Routes.ARG_PLAYLIST_ID) { type = NavType.LongType })
+                ) { entry ->
+                    val id = entry.arguments?.getLong(Routes.ARG_PLAYLIST_ID) ?: return@composable
+                    ChannelStatusScreen(
+                        playlistId = id,
+                        onBack = { navController.popBackStack() },
+                        onPlay = ::openPlayer
                     )
                 }
                 composable(

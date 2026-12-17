@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -41,6 +42,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -60,16 +62,11 @@ import com.kafi.iptv.di.AppContainer
 import com.kafi.iptv.di.appContainer
 import com.kafi.iptv.ui.components.ChannelGridItem
 import com.kafi.iptv.ui.components.EmptyState
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 
 class PlaylistDetailViewModel(container: AppContainer, val playlistId: Long) : ViewModel() {
     private val repo = container.playlistRepository
@@ -83,24 +80,34 @@ class PlaylistDetailViewModel(container: AppContainer, val playlistId: Long) : V
 
     val statuses = MutableStateFlow<Map<Long, Boolean>>(emptyMap())
     val checking = MutableStateFlow(false)
+    val checkedCount = MutableStateFlow(0)
+    val totalCount = MutableStateFlow(0)
+    private var checkJob: Job? = null
 
-    /** Probes each channel's stream in parallel (capped) and records live/down. */
+    /** Probes channels 20 at a time and streams live/down results as they arrive. */
     fun checkStatuses(items: List<ChannelEntity>) {
         if (checking.value || items.isEmpty()) return
-        viewModelScope.launch {
-            checking.value = true
-            statuses.value = emptyMap()
-            val gate = Semaphore(6)
-            val results = coroutineScope {
-                items.map { ch ->
-                    async(Dispatchers.IO) {
-                        gate.withPermit { ch.id to repo.isChannelLive(ch) }
-                    }
-                }.awaitAll()
+        statuses.value = emptyMap()
+        checkedCount.value = 0
+        totalCount.value = items.size
+        checking.value = true
+        checkJob = viewModelScope.launch {
+            try {
+                repo.probeStatuses(items, concurrency = 20) { partial ->
+                    statuses.value = partial
+                    checkedCount.value = partial.size
+                }
+            } finally {
+                checking.value = false
+                checkJob = null
             }
-            statuses.value = results.toMap()
-            checking.value = false
         }
+    }
+
+    fun cancelCheck() {
+        checkJob?.cancel()
+        checkJob = null
+        checking.value = false
     }
 
     fun deletePlaylist(onDone: () -> Unit) = viewModelScope.launch {
@@ -130,6 +137,7 @@ fun PlaylistDetailScreen(
     playlistId: Long,
     onBack: () -> Unit,
     onOpenEditor: (Long) -> Unit,
+    onOpenStatus: (Long) -> Unit,
     onPlay: (channelId: Long, playlistId: Long) -> Unit,
     onDeleted: () -> Unit
 ) {
@@ -142,22 +150,35 @@ fun PlaylistDetailScreen(
     val categories by vm.categories.collectAsStateWithLifecycle()
     val statuses by vm.statuses.collectAsStateWithLifecycle()
     val checking by vm.checking.collectAsStateWithLifecycle()
+    val checkedCount by vm.checkedCount.collectAsStateWithLifecycle()
+    val totalCount by vm.totalCount.collectAsStateWithLifecycle()
 
-    var selectedCategory by remember { mutableStateOf<String?>(null) }
-    var searchActive by remember { mutableStateOf(false) }
-    var query by remember { mutableStateOf("") }
+    val gridState = rememberLazyGridState()
+    var selectedCategory by rememberSaveable { mutableStateOf<String?>(null) }
+    var searchActive by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var statusFilter by rememberSaveable { mutableStateOf("all") }
     var menuOpen by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var showManage by remember { mutableStateOf(false) }
     var showAutoUpdate by remember { mutableStateOf(false) }
 
-    val visible = remember(channels, selectedCategory, query) {
+    val checkable = remember(channels) { channels.filter { !it.hidden } }
+    // Only re-derive the grid when a live/down filter is active; otherwise status
+    // updates must not churn the list during a big progressive check.
+    val statusKey = if (statusFilter == "all") null else statuses
+    val visible = remember(channels, selectedCategory, query, statusFilter, statusKey) {
         channels.filter {
             !it.hidden &&
                 (selectedCategory == null || it.category == selectedCategory) &&
                 (query.isBlank() ||
                     it.name.contains(query, true) ||
-                    (it.category?.contains(query, true) == true))
+                    (it.category?.contains(query, true) == true)) &&
+                when (statusFilter) {
+                    "live" -> statuses[it.id] == true
+                    "down" -> statuses[it.id] == false
+                    else -> true
+                }
         }
     }
 
@@ -219,13 +240,17 @@ fun PlaylistDetailScreen(
                         )
                     }
                     if (checking) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(22.dp).padding(end = 4.dp),
+                        Text(
+                            "$checkedCount/$totalCount",
+                            style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary,
-                            strokeWidth = 2.dp
+                            modifier = Modifier.padding(end = 4.dp)
                         )
+                        IconButton(onClick = { vm.cancelCheck() }) {
+                            Icon(Icons.Filled.Close, stringResource(R.string.stop_check))
+                        }
                     } else {
-                        IconButton(onClick = { vm.checkStatuses(visible) }) {
+                        IconButton(onClick = { vm.checkStatuses(checkable) }) {
                             Icon(Icons.Filled.NetworkCheck, stringResource(R.string.check_status))
                         }
                     }
@@ -236,6 +261,11 @@ fun PlaylistDetailScreen(
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.refresh_now)) },
                             onClick = { menuOpen = false; vm.refresh() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.check_all_status)) },
+                            leadingIcon = { Icon(Icons.Filled.NetworkCheck, null) },
+                            onClick = { menuOpen = false; onOpenStatus(playlistId) }
                         )
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.auto_update)) },
@@ -312,6 +342,7 @@ fun PlaylistDetailScreen(
 
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(minSize = 150.dp),
+                state = gridState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
                     top = 4.dp,
@@ -328,6 +359,16 @@ fun PlaylistDetailScreen(
                             categories = categories,
                             selected = selectedCategory,
                             onSelect = { selectedCategory = it }
+                        )
+                    }
+                }
+                if (statuses.isNotEmpty()) {
+                    item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                        StatusFilterRow(
+                            statusFilter = statusFilter,
+                            liveCount = statuses.count { it.value },
+                            downCount = statuses.count { !it.value },
+                            onSelect = { statusFilter = it }
                         )
                     }
                 }
@@ -379,6 +420,39 @@ private fun CategoryFilterRow(
                     containerColor = MaterialTheme.colorScheme.surfaceVariant
                 )
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun StatusFilterRow(
+    statusFilter: String,
+    liveCount: Int,
+    downCount: Int,
+    onSelect: (String) -> Unit
+) {
+    LazyRow(
+        contentPadding = PaddingValues(vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        listOf(
+            "all" to stringResource(R.string.filter_all),
+            "live" to stringResource(R.string.live_count, liveCount),
+            "down" to stringResource(R.string.down_count, downCount)
+        ).forEach { (key, label) ->
+            item(key = key) {
+                FilterChip(
+                    selected = statusFilter == key,
+                    onClick = { onSelect(key) },
+                    label = { Text(label) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.primary,
+                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant
+                    )
+                )
+            }
         }
     }
 }

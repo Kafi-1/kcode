@@ -146,6 +146,18 @@
     <string name="playlist_limit_reached">Playlist limit reached for your account tier.</string>
     <string name="playlist_saved">Playlist saved</string>
     <string name="copied">Copied</string>
+    <string name="playlist_details">Details &amp; Edit</string>
+    <string name="check_all_status">Channel status (live / down)</string>
+    <string name="channel_status">Channel Status</string>
+    <string name="filter_all">All</string>
+    <string name="status_progress">Checked %1$d of %2$d</string>
+    <string name="live_count">Live: %1$d</string>
+    <string name="down_count">Down: %1$d</string>
+    <string name="stop_check">Stop</string>
+    <string name="recheck">Re-check</string>
+    <string name="start_check">Start check</string>
+    <string name="no_status_yet">Run a check to see which channels are live or down.</string>
+    <string name="status_unknown">Not checked</string>
 
     <!-- Playlist Builder -->
     <string name="builder_new">New Custom Playlist</string>
@@ -166,11 +178,28 @@
     <string name="direct_url_tester">Direct URL Tester</string>
     <string name="tracks">Tracks</string>
     <string name="tester_login_hint">Runs a live check of your Firebase auth state and account tier. No inputs needed.</string>
+    <string name="server_host">Server host or URL</string>
+    <string name="tester_port_hint">Enter a host or URL (e.g. http://provider.tv:8080). Common IPTV ports are scanned.</string>
     <string name="fullscreen">Fullscreen</string>
     <string name="url_queue">URL queue</string>
-    <string name="url_queue_hint">One m3u8 / ts / mp3 / mp4 URL per line</string>
+    <string name="url_queue_hint">One m3u8 / mpd / ts / mp4 / mp3 URL per line</string>
+    <string name="stream_type">Type</string>
     <string name="load_queue">Load &amp; play in order</string>
     <string name="queue_position">Playing %1$d of %2$d</string>
+
+    <!-- Stream Finder -->
+    <string name="stream_finder">Stream Finder</string>
+    <string name="finder_desc">Load a web page and capture its video streams</string>
+    <string name="finder_hint">https://example.com/watch</string>
+    <string name="finder_url">Website URL</string>
+    <string name="finder_webview_desc">Play the video in the browser below — its stream link is captured automatically.</string>
+    <string name="finder_empty">No streams captured yet — load a page and start the video.</string>
+    <string name="load_page">Load</string>
+    <string name="scan_source">Scan page source</string>
+    <string name="found_streams">Found streams</string>
+    <string name="copy">Copy</string>
+    <string name="copy_all">Copy all</string>
+    <string name="page_source">Page source</string>
 
     <!-- Account / profile -->
     <string name="profile">Profile</string>
@@ -181,7 +210,7 @@
     <string name="continue_as_guest">Continue as guest</string>
     <string name="dev_tools">Developer Tools</string>
     <string name="profile_desc">Auth state, account tier &amp; playlists</string>
-    <string name="testing_center_desc">9 testers for streams, portals &amp; accounts</string>
+    <string name="testing_center_desc">Testers for streams, portals, ports &amp; accounts</string>
     <string name="auth_status">Auth status</string>
     <string name="not_signed_in">Not signed in</string>
     <string name="signed_in_anonymous">Signed in (anonymous)</string>
