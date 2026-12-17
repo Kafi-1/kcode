@@ -63,6 +63,7 @@ import com.kafi.iptv.R
 import com.kafi.iptv.data.local.entity.ChannelEntity
 import com.kafi.iptv.di.AppContainer
 import com.kafi.iptv.di.appContainer
+import com.kafi.iptv.player.PlayerController
 import com.kafi.iptv.ui.components.ChannelListItem
 import com.kafi.iptv.ui.components.ErrorState
 import com.kafi.iptv.ui.components.SectionHeader
