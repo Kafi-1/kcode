@@ -3,9 +3,26 @@ rules_version = '2';
 // Kafi IPTV — Firestore security rules.
 // Trust model: the account *tier* is authoritative on the server. Clients may
 // read their own tier and create their own doc only as GUEST/PENDING; they may
-// never promote themselves. Cloud Functions (admin SDK) bypass these rules.
+// never promote themselves. Admins (web panel) are identified server-side by
+// email allowlist OR a custom claim. Cloud Functions (admin SDK) bypass rules.
 service cloud.firestore {
   match /databases/{database}/documents {
+
+    // ---- Admin allowlist (KEEP IN SYNC with admin/firebase-config.js) ------
+    // Add every admin's sign-in email here. The panel will not work unless the
+    // signed-in email is listed below; the panel's own list is UI-only.
+    function isAdminEmail() {
+      return request.auth != null
+        && request.auth.token.email in [
+          "REPLACE_WITH_ADMIN_EMAIL"
+        ];
+    }
+    function isAdminClaim() {
+      return request.auth != null && request.auth.token.admin == true;
+    }
+    function isAdmin() {
+      return isAdminEmail() || isAdminClaim();
+    }
 
     function isSignedIn() {
       return request.auth != null;
@@ -16,25 +33,35 @@ service cloud.firestore {
 
     // accounts/{uid}: the user's tier and account metadata.
     match /accounts/{uid} {
-      allow read: if isOwner(uid);
+      allow read: if isOwner(uid) || isAdmin();
 
       // A user may bootstrap their own doc, but only into a low tier.
-      allow create: if isOwner(uid)
-        && request.resource.data.tier in ['GUEST', 'PENDING'];
+      // Admins (web panel) may create docs for any uid, any tier.
+      allow create: if isAdmin()
+        || (isOwner(uid) && request.resource.data.tier in ['GUEST', 'PENDING']);
 
-      // No self-promotion: the tier field is immutable from the client.
-      allow update: if isOwner(uid)
-        && request.resource.data.tier == resource.data.tier;
+      // No self-promotion: clients can't change their own tier. Admins can set
+      // any tier — this is the panel's approve/suspend action.
+      allow update: if isAdmin()
+        || (isOwner(uid) && request.resource.data.tier == resource.data.tier);
 
-      allow delete: if false;
+      allow delete: if isAdmin();
     }
 
-    // users/{uid}: private per-user data (playlist metadata backup, etc.).
+    // users/{uid}: private per-user data. Admins may read it in the panel's
+    // per-user details view; only the owner may write it.
     match /users/{uid} {
-      allow read, write: if isOwner(uid);
+      allow read: if isOwner(uid) || isAdmin();
+      allow write: if isOwner(uid);
 
       match /playlists/{playlistId} {
-        allow read, write: if isOwner(uid);
+        allow read: if isOwner(uid) || isAdmin();
+        allow write: if isOwner(uid);
+      }
+
+      match /tests/{testId} {
+        allow read: if isOwner(uid) || isAdmin();
+        allow write: if isOwner(uid);
       }
     }
 

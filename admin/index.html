@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex,nofollow" />
+  <title>Kafi IPTV — Admin</title>
+  <link rel="stylesheet" href="admin.css" />
+</head>
+<body>
+  <!-- ===================== Login ===================== -->
+  <section id="login-view" class="view">
+    <div class="login-card">
+      <div class="brand">
+        <div class="brand-mark">K</div>
+        <div>
+          <h1>Kafi IPTV</h1>
+          <p class="muted">Admin panel</p>
+        </div>
+      </div>
+
+      <form id="login-form" autocomplete="on">
+        <label class="field">
+          <span>Admin email</span>
+          <input id="login-email" type="email" required autocomplete="username"
+                 placeholder="you@example.com" />
+        </label>
+        <label class="field">
+          <span>Password</span>
+          <input id="login-password" type="password" required autocomplete="current-password"
+                 placeholder="••••••••" />
+        </label>
+        <button id="login-btn" class="btn primary block" type="submit">Sign in</button>
+      </form>
+
+      <p id="login-error" class="alert error hidden" role="alert"></p>
+      <p id="login-notice" class="alert info hidden" role="alert"></p>
+
+      <p class="muted small">
+        Only allow-listed admin emails can sign in. The real gate is enforced
+        server-side by Firestore Security Rules.
+      </p>
+    </div>
+  </section>
+
+  <!-- ===================== Dashboard ===================== -->
+  <section id="app-view" class="view hidden">
+    <header class="topbar">
+      <div class="brand small">
+        <div class="brand-mark">K</div>
+        <strong>Kafi IPTV Admin</strong>
+      </div>
+      <div class="topbar-right">
+        <span id="who" class="muted small"></span>
+        <button id="logout-btn" class="btn ghost" type="button">Sign out</button>
+      </div>
+    </header>
+
+    <main class="wrap">
+      <!-- KPI row -->
+      <div class="kpis">
+        <div class="kpi"><span class="kpi-num" id="kpi-total">0</span><span class="kpi-lbl">Accounts</span></div>
+        <div class="kpi"><span class="kpi-num" id="kpi-approved">0</span><span class="kpi-lbl">Approved</span></div>
+        <div class="kpi"><span class="kpi-num" id="kpi-pending">0</span><span class="kpi-lbl">Pending</span></div>
+        <div class="kpi"><span class="kpi-num" id="kpi-suspended">0</span><span class="kpi-lbl">Suspended</span></div>
+      </div>
+
+      <!-- Toolbar -->
+      <div class="toolbar">
+        <input id="search" class="search" type="search" placeholder="Search by email or UID…" />
+        <select id="tier-filter" class="select">
+          <option value="">All tiers</option>
+          <option value="GUEST">Guest</option>
+          <option value="PENDING">Pending</option>
+          <option value="APPROVED">Approved</option>
+          <option value="SUSPENDED">Suspended</option>
+        </select>
+        <button id="refresh-btn" class="btn" type="button">Refresh</button>
+      </div>
+
+      <p id="dash-error" class="alert error hidden" role="alert"></p>
+
+      <div class="table-wrap">
+        <table class="table">
+          <thead>
+            <tr>
+              <th>Email</th>
+              <th>Tier</th>
+              <th>Created</th>
+              <th>UID</th>
+              <th class="right">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="accounts-body">
+            <tr><td colspan="5" class="empty">Loading…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </main>
+  </section>
+
+  <!-- ===================== User details drawer ===================== -->
+  <div id="drawer-backdrop" class="drawer-backdrop hidden"></div>
+  <aside id="drawer" class="drawer hidden" aria-hidden="true">
+    <div class="drawer-head">
+      <div>
+        <h2 id="drawer-title">User</h2>
+        <p id="drawer-sub" class="muted small"></p>
+      </div>
+      <button id="drawer-close" class="btn ghost" type="button">Close</button>
+    </div>
+    <div id="drawer-body" class="drawer-body">Loading…</div>
+  </aside>
+
+  <script type="module" src="admin.js"></script>
+</body>
+</html>

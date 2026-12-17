@@ -1,0 +1,160 @@
+:root {
+  --bg: #0b0f1a;
+  --panel: #131826;
+  --panel-2: #1a2133;
+  --line: #263049;
+  --text: #e8edf7;
+  --muted: #8b96b0;
+  --brand: #6c5ce7;
+  --brand-2: #8b7cf6;
+  --ok: #22c55e;
+  --warn: #f59e0b;
+  --danger: #ef4444;
+  --radius: 12px;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Ubuntu, sans-serif;
+}
+
+.hidden { display: none !important; }
+.muted { color: var(--muted); }
+.small { font-size: 12px; }
+.right { text-align: right; }
+
+/* ---------- Brand ---------- */
+.brand { display: flex; align-items: center; gap: 12px; }
+.brand.small { gap: 8px; }
+.brand-mark {
+  width: 40px; height: 40px; border-radius: 10px;
+  display: grid; place-items: center;
+  font-weight: 700; font-size: 20px; color: #fff;
+  background: linear-gradient(135deg, var(--brand), var(--brand-2));
+}
+.brand.small .brand-mark { width: 30px; height: 30px; font-size: 15px; border-radius: 8px; }
+.brand h1 { margin: 0; font-size: 20px; }
+.brand p { margin: 0; }
+
+/* ---------- Login ---------- */
+.view { min-height: 100%; }
+#login-view { display: grid; place-items: center; padding: 24px; }
+.login-card {
+  width: 100%; max-width: 380px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 28px;
+}
+.login-card .brand { margin-bottom: 22px; }
+
+.field { display: block; margin-bottom: 14px; }
+.field span { display: block; margin-bottom: 6px; font-size: 13px; color: var(--muted); }
+.field input, .search, .select {
+  width: 100%; padding: 11px 12px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--text); font-size: 14px; outline: none;
+}
+.field input:focus, .search:focus, .select:focus { border-color: var(--brand-2); }
+
+.btn {
+  padding: 10px 14px; border-radius: 10px; cursor: pointer;
+  border: 1px solid var(--line);
+  background: var(--panel-2); color: var(--text);
+  font-size: 14px; font-weight: 600;
+}
+.btn:hover { border-color: var(--brand-2); }
+.btn.primary { background: linear-gradient(135deg, var(--brand), var(--brand-2)); border: none; color: #fff; }
+.btn.primary:disabled { opacity: .6; cursor: default; }
+.btn.ghost { background: transparent; }
+.btn.block { width: 100%; margin-top: 6px; }
+.btn.tiny { padding: 6px 10px; font-size: 12px; }
+
+.alert { padding: 10px 12px; border-radius: 10px; font-size: 13px; margin: 12px 0; }
+.alert.error { background: rgba(239,68,68,.12); color: #fca5a5; border: 1px solid rgba(239,68,68,.3); }
+.alert.info  { background: rgba(108,92,231,.14); color: #c4b5fd; border: 1px solid rgba(108,92,231,.35); }
+
+/* ---------- Topbar ---------- */
+.topbar {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 12px 20px; border-bottom: 1px solid var(--line);
+  background: var(--panel); position: sticky; top: 0; z-index: 5;
+}
+.topbar-right { display: flex; align-items: center; gap: 12px; }
+
+.wrap { max-width: 1100px; margin: 0 auto; padding: 20px; }
+
+/* ---------- KPIs ---------- */
+.kpis {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 18px;
+}
+.kpi {
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 16px; display: flex; flex-direction: column; gap: 4px;
+}
+.kpi-num { font-size: 26px; font-weight: 700; }
+.kpi-lbl { color: var(--muted); font-size: 12px; }
+
+/* ---------- Toolbar ---------- */
+.toolbar { display: flex; gap: 10px; margin-bottom: 14px; }
+.toolbar .search { flex: 1; }
+.toolbar .select { width: auto; }
+
+/* ---------- Table ---------- */
+.table-wrap { border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; background: var(--panel); }
+.table { width: 100%; border-collapse: collapse; }
+.table th, .table td { padding: 11px 14px; text-align: left; border-bottom: 1px solid var(--line); }
+.table th { background: var(--panel-2); font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.table tr:last-child td { border-bottom: none; }
+.table .empty { text-align: center; color: var(--muted); padding: 32px; }
+.uid { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--muted); }
+
+/* ---------- Tier pill + inline select ---------- */
+.pill { padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+.pill.GUEST     { background: rgba(139,150,176,.18); color: #c3cbdc; }
+.pill.PENDING   { background: rgba(245,158,11,.16); color: #fcd34d; }
+.pill.APPROVED  { background: rgba(34,197,94,.16); color: #86efac; }
+.pill.SUSPENDED { background: rgba(239,68,68,.16); color: #fca5a5; }
+
+.tier-select {
+  padding: 6px 8px; border-radius: 8px; background: var(--panel-2);
+  border: 1px solid var(--line); color: var(--text); font-size: 13px;
+}
+
+/* ---------- Drawer ---------- */
+.drawer-backdrop {
+  position: fixed; inset: 0; background: rgba(0,0,0,.5); z-index: 20;
+}
+.drawer {
+  position: fixed; top: 0; right: 0; height: 100%; width: min(460px, 92vw);
+  background: var(--panel); border-left: 1px solid var(--line);
+  z-index: 21; display: flex; flex-direction: column;
+  box-shadow: -20px 0 50px rgba(0,0,0,.4);
+}
+.drawer-head {
+  display: flex; align-items: flex-start; justify-content: space-between;
+  padding: 18px 18px 12px; border-bottom: 1px solid var(--line);
+}
+.drawer-head h2 { margin: 0; font-size: 17px; }
+.drawer-body { padding: 18px; overflow: auto; }
+.drawer-section { margin-bottom: 22px; }
+.drawer-section h3 { margin: 0 0 8px; font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.list-item {
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px;
+  margin-bottom: 8px; background: var(--panel-2);
+}
+.list-item .sub { color: var(--muted); font-size: 12px; }
+
+@media (max-width: 720px) {
+  .kpis { grid-template-columns: repeat(2, 1fr); }
+  .toolbar { flex-wrap: wrap; }
+  .table th:nth-child(3), .table td:nth-child(3),
+  .table th:nth-child(4), .table td:nth-child(4) { display: none; }
+}
