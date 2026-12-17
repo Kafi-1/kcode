@@ -17,6 +17,7 @@ object Routes {
     const val FAVORITES = "favorites"
     const val FINDER = "stream_finder"
     const val PROFILE = "profile"
+    const val TEST_HISTORY = "test_history"
 
     const val ARG_PLAYLIST_ID = "playlistId"
     const val ARG_CHANNEL_ID = "channelId"

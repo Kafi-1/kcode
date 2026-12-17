@@ -19,6 +19,21 @@ object StreamFinder {
 
     data class PageScan(val finalUrl: String, val html: String, val streams: List<FoundStream>)
 
+    /** Resolved structure of an HLS/DASH URL: master vs media, variants and segments. */
+    data class StreamInfo(
+        val url: String,
+        val isMaster: Boolean,
+        val variants: List<String> = emptyList(),
+        val segments: List<String> = emptyList()
+    )
+
+    /** Wide category used by the finder menu: MP4, HLS (m3u8/m3u/mpd/ts) or VTT. */
+    fun categoryOf(kind: String): String = when (kind) {
+        "MP4", "M4V", "MOV" -> "MP4"
+        "VTT" -> "VTT"
+        else -> "HLS" // HLS/DASH/TS and anything streamy
+    }
+
     private const val UA =
         "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
 
@@ -39,8 +54,44 @@ object StreamFinder {
             path.endsWith(".mkv") -> "MKV"
             path.endsWith(".webm") -> "WebM"
             path.endsWith(".flv") -> "FLV"
+            path.endsWith(".vtt") -> "VTT"
             else -> null
         }
+    }
+
+    /**
+     * Fetches an HLS/DASH URL and reports whether it is a master playlist (with
+     * variant "real stream" URLs) or a media playlist (with segment URLs such as
+     * the short .ts links). Returns null when the resource can't be read.
+     */
+    suspend fun inspect(url: String): StreamInfo? = withContext(Dispatchers.IO) {
+        runCatching {
+            val text = HttpClientProvider.getString(url, mapOf("User-Agent" to UA))
+            val lower = text.lowercase()
+            val playlistLike = url.substringBefore('?').lowercase().let {
+                it.endsWith(".m3u8") || it.endsWith(".m3u")
+            } || lower.contains("#extm3u") || lower.contains("#ext-x-")
+            if (!playlistLike) return@runCatching null
+            val lines = text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+            val isMaster = lower.contains("#ext-x-stream-inf")
+            if (isMaster) {
+                val variants = lines.filter { !it.startsWith("#") }
+                StreamInfo(url, isMaster = true, variants = variants)
+            } else {
+                val segments = lines.filter { !it.startsWith("#") }
+                StreamInfo(url, isMaster = false, segments = segments)
+            }
+        }.getOrNull()
+    }
+
+    /** Quick reachability probe used by the batch "check" action. */
+    suspend fun probe(url: String): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val request = Request.Builder().url(url).header("User-Agent", UA).build()
+            HttpClientProvider.client.newCall(request).execute().use { r ->
+                r.isSuccessful || r.code == 206 || r.code == 405
+            }
+        }.getOrDefault(false)
     }
 
     /** Regex-scans HTML or a player config for media URLs. */

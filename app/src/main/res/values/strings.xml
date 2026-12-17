@@ -123,6 +123,7 @@
     <string name="hide_password">Hide</string>
     <string name="create">Create</string>
     <string name="importing">Importing…</string>
+    <string name="importing_progress">Importing… (%1$d channels)</string>
 
     <!-- Auto-update -->
     <string name="auto_update">Auto-Update</string>
@@ -200,6 +201,22 @@
     <string name="copy">Copy</string>
     <string name="copy_all">Copy all</string>
     <string name="page_source">Page source</string>
+
+    <!-- Stream Finder (browser mode) -->
+    <string name="finder_go">Go</string>
+    <string name="finder_filter">Filter</string>
+    <string name="finder_all_streams">All streams</string>
+    <string name="finder_cat_hls">HLS / DASH (m3u8, m3u, mpd, ts)</string>
+    <string name="finder_cat_vtt">Subtitles (VTT)</string>
+    <string name="finder_results">Results</string>
+    <string name="finder_check_max">Check (max %1$d)</string>
+    <string name="finder_master">Master playlist</string>
+    <string name="finder_real_stream">Real stream links</string>
+    <string name="finder_segments">Short .ts segments (%1$d)</string>
+    <string name="finder_details">Details</string>
+    <string name="finder_reachable">Reachable</string>
+    <string name="finder_unreachable">Unreachable</string>
+    <string name="finder_no_match">No streams match this filter.</string>
 
     <!-- Account / profile -->
     <string name="profile">Profile</string>

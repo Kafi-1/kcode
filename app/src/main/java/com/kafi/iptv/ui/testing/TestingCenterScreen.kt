@@ -19,6 +19,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
@@ -34,28 +35,17 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kafi.iptv.R
-import com.kafi.iptv.di.appContainer
-import com.kafi.iptv.ui.components.SectionHeader
-import kotlinx.coroutines.launch
 
 /** The nine testers offered by the Testing Center. */
 enum class TesterKind(
@@ -86,14 +76,9 @@ fun TestingCenterScreen(
     onBack: (() -> Unit)? = null,
     onOpenTester: (kind: String) -> Unit,
     onOpenDirect: () -> Unit,
-    onOpenFinder: () -> Unit = {}
+    onOpenFinder: () -> Unit = {},
+    onOpenHistory: () -> Unit = {}
 ) {
-    val container = LocalContext.current.appContainer()
-    val history by container.testHistoryStore.history.collectAsStateWithLifecycle(emptyList())
-    val clipboard = LocalClipboardManager.current
-    val scope = rememberCoroutineScope()
-    val copied = stringResource(R.string.copied)
-
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
@@ -102,6 +87,11 @@ fun TestingCenterScreen(
                 navigationIcon = {
                     if (onBack != null) {
                         IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+                    }
+                },
+                actions = {
+                    IconButton(onClick = onOpenHistory) {
+                        Icon(Icons.Filled.History, stringResource(R.string.test_history))
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
@@ -139,37 +129,6 @@ fun TestingCenterScreen(
                     Column(Modifier.weight(1f)) {
                         Text(tester.title, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
                         Text(tester.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
-
-            if (history.isNotEmpty()) {
-                item { SectionHeader(stringResource(R.string.test_history)) }
-                items(history.take(20)) { report ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.surfaceContainer)
-                            .clickable { clipboard.setText(AnnotatedString(report.toClipboardText())) }
-                            .padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(report.title, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(
-                                (if (report.success) "SUCCESS" else "FAILED") +
-                                    (report.responseTimeMs?.let { " • $it ms" } ?: ""),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (report.success) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-                            )
-                        }
-                        Text(copied, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-                item {
-                    TextButton(onClick = { scope.launch { container.testHistoryStore.clear() } }) {
-                        Text(stringResource(R.string.clear_history), color = MaterialTheme.colorScheme.primary)
                     }
                 }
             }

@@ -1,11 +1,11 @@
 package com.kafi.iptv.ui.player
 
+import android.app.Activity
 import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -32,6 +31,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -42,11 +42,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
@@ -60,7 +63,6 @@ import com.kafi.iptv.R
 import com.kafi.iptv.data.local.entity.ChannelEntity
 import com.kafi.iptv.di.AppContainer
 import com.kafi.iptv.di.appContainer
-import com.kafi.iptv.player.PlayerController
 import com.kafi.iptv.ui.components.ChannelListItem
 import com.kafi.iptv.ui.components.ErrorState
 import com.kafi.iptv.ui.components.SectionHeader
@@ -175,6 +177,7 @@ fun PlayerScreen(
     val container = LocalContext.current.appContainer()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val view = LocalView.current
     val vm: PlayerViewModel = viewModel(
         factory = viewModelFactory { initializer { PlayerViewModel(container, channelId, playlistId) } }
     )
@@ -185,147 +188,194 @@ fun PlayerScreen(
     val alternatives by vm.alternatives.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
 
+    var fullscreen by remember { mutableStateOf(false) }
+
     val copiedMsg = stringResource(R.string.link_copied)
     var pendingCopy by remember { mutableStateOf(false) }
     LaunchedEffect(pendingCopy) {
         if (pendingCopy) { snackbar.showSnackbar(copiedMsg); pendingCopy = false }
     }
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        snackbarHost = { SnackbarHost(snackbar) }
-    ) { padding ->
-        LazyColumn(
+    DisposableEffect(fullscreen) {
+        val activity = view.context as? Activity
+        val wc = activity?.let { WindowCompat.getInsetsController(it.window, view) }
+        if (fullscreen) wc?.hide(WindowInsetsCompat.Type.systemBars())
+        else wc?.show(WindowInsetsCompat.Type.systemBars())
+        onDispose { wc?.show(WindowInsetsCompat.Type.systemBars()) }
+    }
+
+    if (fullscreen) {
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
+                .background(Color.Black)
         ) {
-            item {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(16f / 9f)
-                        .background(Color.Black)
-                ) {
-                    AndroidView(
-                        factory = { ctx ->
-                            PlayerView(ctx).apply {
-                                player = vm.controller.player
-                                useController = true
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                    if (error) {
-                        ErrorState(
-                            message = stringResource(R.string.unable_to_play),
-                            onRetry = { vm.retry() },
-                            modifier = Modifier.background(Color.Black.copy(alpha = 0.8f))
-                        )
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        player = vm.controller.player
+                        useController = false
                     }
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier.align(Alignment.TopStart)
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Color.White)
-                    }
-                }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+            PlayerOverlay(
+                player = vm.controller.player,
+                isFullscreen = true,
+                onToggleFullscreen = { fullscreen = false },
+                onBack = { fullscreen = false },
+                title = channel?.name,
+                onPrevious = { vm.previous() },
+                onNext = { vm.next() }
+            )
+            if (error) {
+                ErrorState(
+                    message = stringResource(R.string.unable_to_play),
+                    onRetry = { vm.retry() },
+                    modifier = Modifier.background(Color.Black.copy(alpha = 0.8f))
+                )
             }
-
-            item {
-                Column(Modifier.padding(16.dp)) {
-                    Text(
-                        channel?.name ?: "",
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    if (!channel?.category.isNullOrBlank()) {
-                        Text(
-                            channel!!.category!!.uppercase(),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically
+        }
+    } else {
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+            snackbarHost = { SnackbarHost(snackbar) }
+        ) { padding ->
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+            ) {
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(16f / 9f)
+                            .background(Color.Black)
                     ) {
-                        IconButton(onClick = { vm.previous() }) {
-                            Icon(Icons.Filled.SkipPrevious, stringResource(R.string.previous_channel))
-                        }
-                        IconButton(onClick = { vm.next() }) {
-                            Icon(Icons.Filled.SkipNext, stringResource(R.string.next_channel))
-                        }
-                        IconButton(onClick = { vm.toggleFavorite() }) {
-                            Icon(
-                                if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                                stringResource(R.string.favorite),
-                                tint = if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                        AndroidView(
+                            factory = { ctx ->
+                                PlayerView(ctx).apply {
+                                    player = vm.controller.player
+                                    useController = false
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        PlayerOverlay(
+                            player = vm.controller.player,
+                            isFullscreen = false,
+                            onToggleFullscreen = { fullscreen = true },
+                            onBack = onBack,
+                            title = channel?.name,
+                            onPrevious = { vm.previous() },
+                            onNext = { vm.next() }
+                        )
+                        if (error) {
+                            ErrorState(
+                                message = stringResource(R.string.unable_to_play),
+                                onRetry = { vm.retry() },
+                                modifier = Modifier.background(Color.Black.copy(alpha = 0.8f))
                             )
                         }
-                        IconButton(onClick = {
-                            channel?.streamUrl?.let { url ->
-                                clipboard.setText(AnnotatedString(url))
-                                pendingCopy = true
-                            }
-                        }) {
-                            Icon(Icons.Filled.ContentCopy, stringResource(R.string.copy_link))
+                    }
+                }
+
+                item {
+                    Column(Modifier.padding(16.dp)) {
+                        Text(
+                            channel?.name ?: "",
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        if (!channel?.category.isNullOrBlank()) {
+                            Text(
+                                channel!!.category!!.uppercase(),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
                         }
-                        IconButton(onClick = {
-                            channel?.let { c ->
-                                val send = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_SUBJECT, c.name)
-                                    putExtra(Intent.EXTRA_TEXT, c.streamUrl)
+                        Spacer(Modifier.height(12.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(onClick = { vm.previous() }) {
+                                Icon(Icons.Filled.SkipPrevious, stringResource(R.string.previous_channel))
+                            }
+                            IconButton(onClick = { vm.next() }) {
+                                Icon(Icons.Filled.SkipNext, stringResource(R.string.next_channel))
+                            }
+                            IconButton(onClick = { vm.toggleFavorite() }) {
+                                Icon(
+                                    if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                                    stringResource(R.string.favorite),
+                                    tint = if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            IconButton(onClick = {
+                                channel?.streamUrl?.let { url ->
+                                    clipboard.setText(AnnotatedString(url))
+                                    pendingCopy = true
                                 }
-                                context.startActivity(Intent.createChooser(send, c.name))
+                            }) {
+                                Icon(Icons.Filled.ContentCopy, stringResource(R.string.copy_link))
                             }
-                        }) {
-                            Icon(Icons.Filled.Share, stringResource(R.string.share))
+                            IconButton(onClick = {
+                                channel?.let { c ->
+                                    val send = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_SUBJECT, c.name)
+                                        putExtra(Intent.EXTRA_TEXT, c.streamUrl)
+                                    }
+                                    context.startActivity(Intent.createChooser(send, c.name))
+                                }
+                            }) {
+                                Icon(Icons.Filled.Share, stringResource(R.string.share))
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        channel?.let { c ->
+                            Text(
+                                stringResource(R.string.stream_url),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                c.streamUrl,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
-                    channel?.let { c ->
-                        Text(
-                            stringResource(R.string.stream_url),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            c.streamUrl,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                }
+
+                if (error && alternatives.isNotEmpty()) {
+                    item { SectionHeader(stringResource(R.string.try_another_source)) }
+                    items(alternatives, key = { "alt-${it.id}" }) { alt ->
+                        ChannelListItem(
+                            name = alt.name,
+                            subtitle = alt.category,
+                            logoUrl = alt.logoUrl,
+                            onClick = { vm.playAlternative(alt) },
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
                         )
                     }
                 }
-            }
 
-            if (error && alternatives.isNotEmpty()) {
-                item { SectionHeader(stringResource(R.string.try_another_source)) }
-                items(alternatives, key = { "alt-${it.id}" }) { alt ->
-                    ChannelListItem(
-                        name = alt.name,
-                        subtitle = alt.category,
-                        logoUrl = alt.logoUrl,
-                        onClick = { vm.playAlternative(alt) },
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-                    )
-                }
-            }
-
-            if (suggested.isNotEmpty()) {
-                item { SectionHeader(stringResource(R.string.suggested)) }
-                items(suggested, key = { it.id }) { c ->
-                    ChannelListItem(
-                        name = c.name,
-                        subtitle = c.category,
-                        logoUrl = c.logoUrl,
-                        onClick = { vm.playChannel(c.id) },
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-                    )
+                if (suggested.isNotEmpty()) {
+                    item { SectionHeader(stringResource(R.string.suggested)) }
+                    items(suggested, key = { it.id }) { c ->
+                        ChannelListItem(
+                            name = c.name,
+                            subtitle = c.category,
+                            logoUrl = c.logoUrl,
+                            onClick = { vm.playChannel(c.id) },
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                        )
+                    }
                 }
             }
         }

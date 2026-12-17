@@ -30,6 +30,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -89,13 +90,13 @@ class AddPlaylistViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun importM3u(name: String, url: String, mode: AutoUpdateMode, onDone: (Long) -> Unit) =
-        runImport(onDone) { repo.importFromUrl(name.ifBlank { "Playlist" }, url.trim(), mode) }
+        runImport(onDone) { repo.importFromUrl(name.ifBlank { "Playlist" }, url.trim(), mode, onProgress = { progress.value = it }) }
 
     fun importJson(name: String, url: String, mode: AutoUpdateMode, onDone: (Long) -> Unit) =
-        runImport(onDone) { repo.importFromJsonUrl(name.ifBlank { "JSON Playlist" }, url.trim(), mode) }
+        runImport(onDone) { repo.importFromJsonUrl(name.ifBlank { "JSON Playlist" }, url.trim(), mode, onProgress = { progress.value = it }) }
 
     fun importIndex(name: String, url: String, mode: AutoUpdateMode, onDone: (Long) -> Unit) =
-        runImport(onDone) { repo.importFromIndexUrl(name.ifBlank { "Index" }, url.trim(), mode) }
+        runImport(onDone) { repo.importFromIndexUrl(name.ifBlank { "Index" }, url.trim(), mode, onProgress = { progress.value = it }) }
 
     fun importXtream(
         name: String,
@@ -109,7 +110,7 @@ class AddPlaylistViewModel(private val container: AppContainer) : ViewModel() {
     ) = runImport(onDone) {
         repo.importFromXtream(
             name.ifBlank { "Xtream" }, server.trim(), username.trim(), password,
-            includeVod, includeSeries, mode
+            includeVod, includeSeries, mode, onProgress = { progress.value = it }
         )
     }
 
@@ -120,7 +121,7 @@ class AddPlaylistViewModel(private val container: AppContainer) : ViewModel() {
         mode: AutoUpdateMode,
         onDone: (Long) -> Unit
     ) = runImport(onDone) {
-        repo.importFromMacPortal(name.ifBlank { "MAC Portal" }, portal.trim(), mac.trim(), mode)
+        repo.importFromMacPortal(name.ifBlank { "MAC Portal" }, portal.trim(), mac.trim(), mode, onProgress = { progress.value = it })
     }
 
     fun importLocalContent(
@@ -129,7 +130,7 @@ class AddPlaylistViewModel(private val container: AppContainer) : ViewModel() {
         mode: AutoUpdateMode,
         onDone: (Long) -> Unit
     ) = runImport(onDone) {
-        repo.importFromContent(name.ifBlank { "Local Playlist" }, content, PlaylistType.LOCAL_FILE, null, mode)
+        repo.importFromContent(name.ifBlank { "Local Playlist" }, content, PlaylistType.LOCAL_FILE, null, mode, onProgress = { progress.value = it })
     }
 
     fun createCustom(name: String, onDone: (Long) -> Unit) = runImport(onDone) {
@@ -177,6 +178,7 @@ fun AddPlaylistScreen(
     )
     val busy by vm.busy.collectAsState()
     val error by vm.error.collectAsState()
+    val progress by vm.progress.collectAsState()
 
     var tab by remember { mutableStateOf(FormatTab.XTREAM) }
     var name by remember { mutableStateOf("") }
@@ -252,6 +254,16 @@ fun AddPlaylistScreen(
                         )
                     )
                 }
+            }
+
+            if (busy) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                Text(
+                    if (progress > 0) stringResource(R.string.importing_progress, progress)
+                    else stringResource(R.string.importing),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
 
             KafiField(

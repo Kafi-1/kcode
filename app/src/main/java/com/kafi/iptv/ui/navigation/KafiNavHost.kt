@@ -11,6 +11,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -35,6 +36,7 @@ import com.kafi.iptv.ui.profile.ProfileScreen
 import com.kafi.iptv.ui.search.SearchScreen
 import com.kafi.iptv.ui.settings.SettingsScreen
 import com.kafi.iptv.ui.testing.DirectUrlTesterScreen
+import com.kafi.iptv.ui.testing.TestHistoryScreen
 import com.kafi.iptv.ui.testing.TesterScreen
 import com.kafi.iptv.ui.testing.TestingCenterScreen
 import com.kafi.iptv.ui.theme.KafiTheme
@@ -54,10 +56,13 @@ fun KafiAppRoot() {
         val currentRoute = backStackEntry?.destination?.route
 
         // Auto-sync the signed-in user's data to Firestore: once on open/sign-in,
-        // then again (debounced) whenever their playlists change.
+        // then again (debounced) whenever playlists OR test results change.
         LaunchedEffect(settings.autoBackup, authUser?.uid) {
             if (settings.autoBackup && authUser != null) {
-                container.playlistRepository.observePlaylists().collectLatest {
+                combine(
+                    container.playlistRepository.observePlaylists(),
+                    container.testHistoryStore.history
+                ) { _, _ -> Unit }.collectLatest {
                     delay(2000)
                     runCatching {
                         val history = container.testHistoryStore.history.first()
@@ -128,8 +133,12 @@ fun KafiAppRoot() {
                     TestingCenterScreen(
                         onOpenTester = { navController.navigate(Routes.tester(it)) },
                         onOpenDirect = { navController.navigate(Routes.directTester()) },
-                        onOpenFinder = { navController.navigate(Routes.FINDER) }
+                        onOpenFinder = { navController.navigate(Routes.FINDER) },
+                        onOpenHistory = { navController.navigate(Routes.TEST_HISTORY) }
                     )
+                }
+                composable(Routes.TEST_HISTORY) {
+                    TestHistoryScreen(onBack = { navController.popBackStack() })
                 }
                 composable(
                     Routes.TESTER,
