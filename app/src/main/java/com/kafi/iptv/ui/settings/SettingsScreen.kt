@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.Login
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.FilterChip
@@ -247,23 +248,38 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (u == null || u.isAnonymous) {
-                            OutlinedButton(
-                                onClick = { vm.signInGuest() },
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (u == null) {
+                            Button(
+                                onClick = onOpenProfile,
                                 enabled = !busy,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.fillMaxWidth()
                             ) {
                                 Icon(Icons.Filled.Login, null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.size(6.dp))
-                                Text(stringResource(R.string.continue_as_guest))
+                                Text(stringResource(R.string.sign_in))
                             }
-                        }
-                        if (u != null) {
+                            OutlinedButton(
+                                onClick = { vm.signInGuest() },
+                                enabled = !busy,
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text(stringResource(R.string.continue_as_guest)) }
+                        } else {
+                            if (u.isAnonymous) {
+                                Button(
+                                    onClick = onOpenProfile,
+                                    enabled = !busy,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(Icons.Filled.Login, null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.size(6.dp))
+                                    Text(stringResource(R.string.sign_in))
+                                }
+                            }
                             OutlinedButton(
                                 onClick = { vm.signOut() },
                                 enabled = !busy,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.fillMaxWidth()
                             ) { Text(stringResource(R.string.sign_out)) }
                         }
                     }

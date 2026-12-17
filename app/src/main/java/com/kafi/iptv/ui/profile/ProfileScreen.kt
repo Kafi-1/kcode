@@ -150,6 +150,7 @@ fun ProfileScreen(onBack: () -> Unit) {
     }
 
     var showEmail by remember { mutableStateOf(false) }
+    var linkMode by remember { mutableStateOf(false) }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
 
@@ -180,10 +181,10 @@ fun ProfileScreen(onBack: () -> Unit) {
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
-                            onClick = { showEmail = false; if (user?.isAnonymous == true) vm.link(email, password) else vm.signInWithEmail(email, password) },
+                            onClick = { showEmail = false; if (linkMode) vm.link(email, password) else vm.signInWithEmail(email, password) },
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                         ) {
-                            Text(if (user?.isAnonymous == true) stringResource(R.string.link_account) else stringResource(R.string.sign_in))
+                            Text(if (linkMode) stringResource(R.string.link_account) else stringResource(R.string.sign_in))
                         }
                         OutlinedButton(onClick = { showEmail = false; vm.register(email, password) }) {
                             Text(stringResource(R.string.register))
@@ -248,18 +249,23 @@ fun ProfileScreen(onBack: () -> Unit) {
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                         ) { Text(stringResource(R.string.continue_as_guest)) }
                         Button(
-                            onClick = { showEmail = true },
+                            onClick = { linkMode = false; showEmail = true },
                             enabled = !busy,
                             modifier = Modifier.fillMaxWidth(),
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                         ) { Text(stringResource(R.string.sign_in)) }
-                    } else {
+                    } else if (user?.isAnonymous == true) {
                         Button(
-                            onClick = { showEmail = true },
+                            onClick = { linkMode = true; showEmail = true },
                             enabled = !busy,
                             modifier = Modifier.fillMaxWidth(),
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                         ) { Text(stringResource(R.string.link_account)) }
+                        OutlinedButton(
+                            onClick = { linkMode = false; showEmail = true },
+                            enabled = !busy,
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text(stringResource(R.string.sign_in)) }
                     }
                     OutlinedButton(
                         onClick = {
