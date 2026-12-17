@@ -46,6 +46,17 @@ jobs:
       - name: Build debug APK
         run: ./gradlew assembleDebug --stacktrace --no-daemon
 
+      - name: Debug keystore fingerprints
+        run: |
+          echo "=== debug keystore fingerprints (for Firebase SHA-1/256 registration) ==="
+          keytool -list -v -keystore "$HOME/.android/debug.keystore" -alias androiddebugkey -storepass android -keypass android || true
+          echo "=== apksigner signer (what shipped in the built APK) ==="
+          APK=$(ls app/build/outputs/apk/debug/*.apk | head -1)
+          if [ -n "$APK" ]; then
+            BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort | tail -1)
+            "$BUILD_TOOLS/apksigner" verify --print-certs "$APK" || true
+          fi
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
