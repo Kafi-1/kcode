@@ -521,13 +521,16 @@ class PlaylistRepository(
         else "http://$s"
     }
 
-    private fun parseAuto(content: String, onProgress: ((Int) -> Unit)?): List<ParsedChannel> =
+    private fun parseAuto(content: String, onProgress: ((Int) -> Unit)?): List<ParsedChannel> {
         if (M3uParser.isProbablyM3u(content)) {
-            M3uParser.parse(content, onProgress)
-        } else {
-            runCatching { JsonPlaylistParser.parse(content) }
-                .getOrElse { M3uParser.parse(content, onProgress) }
+            return M3uParser.parse(content, onProgress)
         }
+        // Not obviously M3U: try JSON first, but if it yields nothing (e.g. an M3U
+        // that begins with comment lines before #EXTINF), fall back to the M3U
+        // parser instead of returning an empty playlist.
+        val json = runCatching { JsonPlaylistParser.parse(content) }.getOrDefault(emptyList())
+        return if (json.isNotEmpty()) json else M3uParser.parse(content, onProgress)
+    }
 
     private fun toEntity(playlistId: Long, p: ParsedChannel, position: Int): ChannelEntity {
         val contentType = p.extraAttrs["contentType"] ?: ContentType.LIVE

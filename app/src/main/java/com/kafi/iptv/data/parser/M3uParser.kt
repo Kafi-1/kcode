@@ -16,9 +16,11 @@ object M3uParser {
     )
 
     fun isProbablyM3u(content: String): Boolean {
-        val head = content.trimStart().take(64)
-        return head.startsWith("#EXTM3U", ignoreCase = true) ||
-            head.startsWith("#EXTINF", ignoreCase = true)
+        // Scan a generous prefix, not just the very start: many playlists begin
+        // with comment/credit lines before the first #EXTM3U or #EXTINF.
+        val head = content.take(8192)
+        return head.contains("#EXTM3U", ignoreCase = true) ||
+            head.contains("#EXTINF", ignoreCase = true)
     }
 
     fun parse(content: String, onProgress: ((Int) -> Unit)? = null): List<ParsedChannel> {
