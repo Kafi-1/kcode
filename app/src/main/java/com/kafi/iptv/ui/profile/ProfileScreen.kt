@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,6 +22,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -80,9 +82,20 @@ class ProfileViewModel(private val container: AppContainer) : ViewModel() {
 
     fun signInAnonymously() = doAuth { auth.signInAnonymously() }
     fun signInWithEmail(email: String, password: String) = doAuth { auth.signInWithEmail(email, password) }
-    fun register(email: String, password: String) = doAuth { auth.registerWithEmail(email, password) }
+    fun register(email: String, password: String, name: String) =
+        doAuth { auth.registerWithEmail(email, password, name) }
     fun reset(email: String) = doAuthUnit { auth.sendPasswordReset(email) }
-    fun link(email: String, password: String) = doAuth { auth.linkEmail(email, password) }
+    fun link(email: String, password: String, name: String) =
+        doAuth { auth.linkEmail(email, password, name) }
+
+    fun updateName(name: String) = viewModelScope.launch {
+        auth.updateDisplayName(name)
+            .onSuccess {
+                container.accountProvider.updateName(it.displayName)
+                message.value = "Name updated"
+            }
+            .onFailure { message.value = it.message ?: "Couldn't update name" }
+    }
     fun signInWithGoogleToken(token: String) = doAuth { auth.signInWithGoogleIdToken(token) }
 
     fun handleGoogleResult(result: Result<String>) {
@@ -151,6 +164,9 @@ fun ProfileScreen(onBack: () -> Unit) {
 
     var showEmail by remember { mutableStateOf(false) }
     var linkMode by remember { mutableStateOf(false) }
+    var registerMode by remember { mutableStateOf(false) }
+    var showName by remember { mutableStateOf(false) }
+    var name by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
 
@@ -159,11 +175,43 @@ fun ProfileScreen(onBack: () -> Unit) {
     }
 
     if (showEmail) {
+        val creating = registerMode || linkMode
         AlertDialog(
             onDismissRequest = { showEmail = false },
-            title = { Text(stringResource(R.string.sign_in)) },
+            title = {
+                Text(
+                    when {
+                        linkMode -> stringResource(R.string.link_account)
+                        registerMode -> "Create account"
+                        else -> stringResource(R.string.sign_in)
+                    }
+                )
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (!linkMode) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = !registerMode,
+                                onClick = { registerMode = false },
+                                label = { Text(stringResource(R.string.sign_in)) }
+                            )
+                            FilterChip(
+                                selected = registerMode,
+                                onClick = { registerMode = true },
+                                label = { Text("Create account") }
+                            )
+                        }
+                    }
+                    if (creating) {
+                        OutlinedTextField(
+                            value = name, onValueChange = { name = it },
+                            label = { Text("Name") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = fieldColors()
+                        )
+                    }
                     OutlinedTextField(
                         value = email, onValueChange = { email = it },
                         label = { Text(stringResource(R.string.email_hint)) },
@@ -181,13 +229,23 @@ fun ProfileScreen(onBack: () -> Unit) {
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
-                            onClick = { showEmail = false; if (linkMode) vm.link(email, password) else vm.signInWithEmail(email, password) },
+                            onClick = {
+                                showEmail = false
+                                when {
+                                    linkMode -> vm.link(email, password, name)
+                                    registerMode -> vm.register(email, password, name)
+                                    else -> vm.signInWithEmail(email, password)
+                                }
+                            },
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                         ) {
-                            Text(if (linkMode) stringResource(R.string.link_account) else stringResource(R.string.sign_in))
-                        }
-                        OutlinedButton(onClick = { showEmail = false; vm.register(email, password) }) {
-                            Text(stringResource(R.string.register))
+                            Text(
+                                when {
+                                    linkMode -> stringResource(R.string.link_account)
+                                    registerMode -> "Create account"
+                                    else -> stringResource(R.string.sign_in)
+                                }
+                            )
                         }
                     }
                     TextButton(onClick = { showEmail = false; vm.reset(email) }) {
@@ -197,6 +255,32 @@ fun ProfileScreen(onBack: () -> Unit) {
             },
             confirmButton = {},
             dismissButton = { TextButton(onClick = { showEmail = false }) { Text(stringResource(R.string.cancel)) } }
+        )
+    }
+
+    if (showName) {
+        var draft by remember(user?.uid) { mutableStateOf(user?.displayName ?: "") }
+        AlertDialog(
+            onDismissRequest = { showName = false },
+            title = { Text("Your name") },
+            text = {
+                OutlinedTextField(
+                    value = draft, onValueChange = { draft = it },
+                    label = { Text("Name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = fieldColors()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = { showName = false; vm.updateName(draft) },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                ) { Text(stringResource(R.string.save)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showName = false }) { Text(stringResource(R.string.cancel)) }
+            }
         )
     }
 
@@ -229,6 +313,13 @@ fun ProfileScreen(onBack: () -> Unit) {
                     else -> stringResource(R.string.signed_in_as, user?.email ?: user?.uid ?: "")
                 }
                 InfoLine(stringResource(R.string.auth_status), status)
+                if (user != null) {
+                    InfoLine("Name", user?.displayName?.takeIf { it.isNotBlank() } ?: "—")
+                    TextButton(
+                        onClick = { showName = true },
+                        contentPadding = PaddingValues(0.dp)
+                    ) { Text(if (user?.displayName.isNullOrBlank()) "Add your name" else "Edit name") }
+                }
                 user?.uid?.let { InfoLine(stringResource(R.string.uid), it) }
                 user?.email?.let { InfoLine(stringResource(R.string.email), it) }
                 if (!vm.configured) {

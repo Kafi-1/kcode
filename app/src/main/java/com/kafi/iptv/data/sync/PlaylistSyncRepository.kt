@@ -1,6 +1,7 @@
 package com.kafi.iptv.data.sync
 
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.kafi.iptv.data.account.AccountProvider
@@ -33,6 +34,9 @@ class PlaylistSyncRepository(
     private val _lastSyncError = MutableStateFlow<String?>(null)
     val lastSyncError: StateFlow<String?> = _lastSyncError.asStateFlow()
 
+    private val _lastSyncAt = MutableStateFlow<Long?>(null)
+    val lastSyncAt: StateFlow<Long?> = _lastSyncAt.asStateFlow()
+
     /**
      * Cloud writes are keyed by the Firebase uid. The local-first sign-in uid is
      * a different value, so a missing Firebase session must surface as an error
@@ -47,7 +51,9 @@ class PlaylistSyncRepository(
     }
 
     private fun <T> record(result: Result<T>): Result<T> {
-        _lastSyncError.value = result.exceptionOrNull()?.message
+        val error = result.exceptionOrNull()?.message
+        _lastSyncError.value = error
+        if (error == null) _lastSyncAt.value = System.currentTimeMillis()
         return result
     }
 
@@ -62,56 +68,58 @@ class PlaylistSyncRepository(
         val uid = requireUid()
         val db = FirebaseFirestore.getInstance()
         val playlistsCol = db.collection("users").document(uid).collection("playlists")
+        // Batched writes: auto-sync now fires on every edit, so writing each
+        // channel as its own round-trip would be far too slow on large lists.
+        val writes = mutableListOf<Pair<DocumentReference, Map<String, Any>>>()
         var count = 0
         repo.allPlaylists().forEach { p ->
             val doc = playlistsCol.document(p.id.toString())
-            doc.set(
-                buildMap<String, Any> {
-                    put("name", p.name)
-                    put("type", p.type.name)
-                    p.source?.let { put("source", it) }
-                    p.username?.let { put("username", it) }
-                    p.epgUrl?.let { put("epgUrl", it) }
-                    put("channelCount", p.channelCount)
-                    put("lastUpdated", p.lastUpdated)
-                    put("autoUpdateMode", p.autoUpdateMode.name)
-                    put("isActive", p.isActive)
-                    put("updatedAt", FieldValue.serverTimestamp())
-                }
-            ).await()
+            writes += doc to buildMap {
+                put("name", p.name)
+                put("type", p.type.name)
+                p.source?.let { put("source", it) }
+                p.username?.let { put("username", it) }
+                p.epgUrl?.let { put("epgUrl", it) }
+                put("channelCount", p.channelCount)
+                put("lastUpdated", p.lastUpdated)
+                put("autoUpdateMode", p.autoUpdateMode.name)
+                put("isActive", p.isActive)
+                put("updatedAt", FieldValue.serverTimestamp())
+            }
             val channelsCol = doc.collection("channels")
             repo.getChannels(p.id).forEachIndexed { i, c ->
-                channelsCol.document(i.toString()).set(
-                    buildMap<String, Any> {
-                        put("name", c.name)
-                        put("streamUrl", c.streamUrl)
-                        c.logoUrl?.let { put("logoUrl", it) }
-                        c.category?.let { put("category", it) }
-                        c.tvgId?.let { put("tvgId", it) }
-                        c.tvgName?.let { put("tvgName", it) }
-                        c.tvgCountry?.let { put("tvgCountry", it) }
-                        c.tvgLanguage?.let { put("tvgLanguage", it) }
-                        c.channelNumber?.let { put("channelNumber", it) }
-                        put("position", c.position)
-                        c.extraAttrs?.let { put("extraAttrs", it) }
-                        put("contentType", c.contentType)
-                        put("stableId", c.stableId)
-                    }
-                ).await()
+                writes += channelsCol.document(i.toString()) to buildMap {
+                    put("name", c.name)
+                    put("streamUrl", c.streamUrl)
+                    c.logoUrl?.let { put("logoUrl", it) }
+                    c.category?.let { put("category", it) }
+                    c.tvgId?.let { put("tvgId", it) }
+                    c.tvgName?.let { put("tvgName", it) }
+                    c.tvgCountry?.let { put("tvgCountry", it) }
+                    c.tvgLanguage?.let { put("tvgLanguage", it) }
+                    c.channelNumber?.let { put("channelNumber", it) }
+                    put("position", c.position)
+                    c.extraAttrs?.let { put("extraAttrs", it) }
+                    put("contentType", c.contentType)
+                    put("stableId", c.stableId)
+                }
             }
             count++
         }
         val testsCol = db.collection("users").document(uid).collection("tests")
         testHistory.forEachIndexed { i, t ->
-            testsCol.document("${t.timestamp}_$i").set(
-                buildMap<String, Any> {
-                    put("title", t.title)
-                    put("success", t.success)
-                    t.responseTimeMs?.let { put("responseTimeMs", it) }
-                    put("timestamp", t.timestamp)
-                    put("lines", t.lines)
-                }
-            ).await()
+            writes += testsCol.document("${t.timestamp}_$i") to buildMap {
+                put("title", t.title)
+                put("success", t.success)
+                t.responseTimeMs?.let { put("responseTimeMs", it) }
+                put("timestamp", t.timestamp)
+                put("lines", t.lines)
+            }
+        }
+        writes.chunked(BATCH_LIMIT).forEach { chunk ->
+            val batch = db.batch()
+            chunk.forEach { (ref, data) -> batch.set(ref, data) }
+            batch.commit().await()
         }
         count
     }.also { record(it) }
@@ -183,5 +191,10 @@ class PlaylistSyncRepository(
             .limit(pageSize)
         if (!startAfterName.isNullOrBlank()) query = query.startAfter(startAfterName)
         query.get().await().documents.map { it.data.orEmpty() }
+    }
+
+    private companion object {
+        /** Firestore caps a batch at 500 writes; leave headroom. */
+        const val BATCH_LIMIT = 400
     }
 }

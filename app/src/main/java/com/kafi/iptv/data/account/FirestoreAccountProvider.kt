@@ -45,7 +45,7 @@ class FirestoreAccountProvider : AccountProvider {
      * offline account uid is not a Firestore identity and its writes are
      * rejected by the rules.
      */
-    suspend fun ensureAccount(anonymous: Boolean, email: String?) {
+    suspend fun ensureAccount(anonymous: Boolean, email: String?, name: String?) {
         runCatching {
             val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return@runCatching
             val ref = FirebaseFirestore.getInstance().collection(COLLECTION).document(uid)
@@ -55,16 +55,38 @@ class FirestoreAccountProvider : AccountProvider {
                     mapOf(
                         "tier" to if (anonymous) AccountTier.GUEST.name else AccountTier.PENDING.name,
                         "email" to email,
+                        "name" to name,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
-            } else if (email != null && snap.getString("email") == null) {
-                ref.update("email" to email).await()
+            } else {
+                val patch = mutableMapOf<String, Any>()
+                if (email != null && snap.getString("email") == null) patch["email"] = email
+                if (name != null && snap.getString("name") == null) patch["name"] = name
+                if (patch.isNotEmpty()) {
+                    patch["updatedAt"] = FieldValue.serverTimestamp()
+                    ref.update(patch).await()
+                }
             }
             refresh()
         }.onSuccess { _lastError.value = null }
             .onFailure { _lastError.value = it.message ?: "Account sync failed" }
+    }
+
+    /** Mirrors an updated display name to `accounts/{uid}` (tier is untouched). */
+    suspend fun updateName(name: String?) {
+        if (name.isNullOrBlank()) return
+        runCatching {
+            val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return@runCatching
+            FirebaseFirestore.getInstance().collection(COLLECTION).document(uid)
+                .update(
+                    mapOf(
+                        "name" to name,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+        }
     }
 
     private companion object {

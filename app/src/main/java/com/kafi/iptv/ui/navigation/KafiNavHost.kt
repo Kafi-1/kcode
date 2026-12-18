@@ -9,9 +9,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.first
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -41,6 +41,9 @@ import com.kafi.iptv.ui.testing.TesterScreen
 import com.kafi.iptv.ui.testing.TestingCenterScreen
 import com.kafi.iptv.ui.theme.KafiTheme
 
+/** Small settle window so one edit doesn't fire several backup passes. */
+private const val SYNC_DEBOUNCE_MS = 400L
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun KafiAppRoot() {
@@ -56,17 +59,21 @@ fun KafiAppRoot() {
         val currentRoute = backStackEntry?.destination?.route
 
         // Auto-sync the signed-in user's data to Firestore: once on open/sign-in,
-        // then again (debounced) whenever playlists OR test results change.
+        // then again as soon as playlists, channels or test results change. The
+        // short debounce only coalesces bursts (e.g. a bulk import), so a single
+        // add lands in Firestore almost immediately.
         LaunchedEffect(settings.autoBackup, authUser?.uid) {
             if (settings.autoBackup && authUser != null) {
                 combine(
                     container.playlistRepository.observePlaylists(),
+                    container.playlistRepository.observeChannelChanges(),
                     container.testHistoryStore.history
-                ) { _, _ -> Unit }.collectLatest {
-                    delay(2000)
-                    val history = container.testHistoryStore.history.first()
-                    container.playlistSyncRepository.backupAll(history)
-                }
+                ) { _, _, _ -> Unit }
+                    .debounce(SYNC_DEBOUNCE_MS)
+                    .collectLatest {
+                        val history = container.testHistoryStore.history.first()
+                        container.playlistSyncRepository.backupAll(history)
+                    }
             }
         }
 

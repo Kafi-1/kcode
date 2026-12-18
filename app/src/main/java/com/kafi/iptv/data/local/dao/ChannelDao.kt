@@ -15,6 +15,10 @@ interface ChannelDao {
     @Query("SELECT * FROM channels WHERE playlistId = :playlistId ORDER BY position, name")
     fun observeForPlaylist(playlistId: Long): Flow<List<ChannelEntity>>
 
+    /** Re-emits on any channel insert/update/delete; drives the cloud auto-sync. */
+    @Query("SELECT COUNT(*) FROM channels")
+    fun observeTotalCount(): Flow<Int>
+
     @Query("SELECT * FROM channels WHERE playlistId = :playlistId ORDER BY position, name")
     suspend fun getForPlaylist(playlistId: Long): List<ChannelEntity>
 

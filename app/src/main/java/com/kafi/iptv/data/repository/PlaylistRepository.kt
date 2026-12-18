@@ -49,6 +49,9 @@ class PlaylistRepository(
     fun observeCategories(playlistId: Long): Flow<List<String>> =
         channelDao.observeCategories(playlistId)
     fun observeChannel(id: Long): Flow<ChannelEntity?> = channelDao.observeById(id)
+
+    /** Fires whenever any channel row changes, so cloud sync can run immediately. */
+    fun observeChannelChanges(): Flow<Int> = channelDao.observeTotalCount()
     fun search(query: String, playlistId: Long? = null): Flow<List<ChannelEntity>> =
         channelDao.search(query, playlistId)
 

@@ -20,28 +20,31 @@ class LocalAuthStore(context: Context) {
         val uid = prefs.getString(KEY_UID, null) ?: return null
         val email = prefs.getString(KEY_EMAIL, null)
         val anonymous = prefs.getBoolean(KEY_ANON, false)
-        return AuthUser(uid = uid, email = email, isAnonymous = anonymous, displayName = null)
+        val name = prefs.getString(KEY_NAME, null)?.takeIf { it.isNotBlank() }
+        return AuthUser(uid = uid, email = email, isAnonymous = anonymous, displayName = name)
     }
 
     fun signInGuest(): AuthUser {
         val uid = "local-guest-" + randomToken()
-        save(uid, null, anonymous = true)
+        save(uid, null, anonymous = true, name = null)
         return AuthUser(uid, null, true, null)
     }
 
-    fun register(email: String, password: String): Result<AuthUser> {
+    fun register(email: String, password: String, name: String?): Result<AuthUser> {
         val key = email.trim().lowercase()
         if (prefs.contains(acctKey(key))) {
             return Result.failure(IllegalStateException("That email is already registered — use Sign in instead."))
         }
         val salt = newSalt()
-        prefs.edit()
+        val cleanName = name?.trim()?.takeIf { it.isNotEmpty() }
+        val editor = prefs.edit()
             .putString(acctKey(key), salt + ":" + hash(password, salt))
             .putString(emailKey(key), email.trim())
-            .apply()
+        cleanName?.let { editor.putString(nameKey(key), it) }
+        editor.apply()
         val uid = "local-$key"
-        save(uid, email.trim(), anonymous = false)
-        return Result.success(AuthUser(uid, email.trim(), false, null))
+        save(uid, email.trim(), anonymous = false, name = cleanName)
+        return Result.success(AuthUser(uid, email.trim(), false, cleanName))
     }
 
     fun signIn(email: String, password: String): Result<AuthUser> {
@@ -54,24 +57,39 @@ class LocalAuthStore(context: Context) {
             return Result.failure(IllegalStateException("Wrong email or password."))
         }
         val display = prefs.getString(emailKey(key), email.trim()) ?: email.trim()
+        val name = prefs.getString(nameKey(key), null)?.takeIf { it.isNotBlank() }
         val uid = "local-$key"
-        save(uid, display, anonymous = false)
-        return Result.success(AuthUser(uid, display, false, null))
+        save(uid, display, anonymous = false, name = name)
+        return Result.success(AuthUser(uid, display, false, name))
     }
 
     /** Upgrades the current guest session to an email/password account. */
-    fun link(email: String, password: String): Result<AuthUser> = register(email, password)
+    fun link(email: String, password: String, name: String?): Result<AuthUser> =
+        register(email, password, name)
 
-    fun signOut() {
-        prefs.edit().remove(KEY_UID).remove(KEY_EMAIL).remove(KEY_ANON).apply()
+    /** Renames the signed-in account in the local store. */
+    fun rename(name: String) {
+        val email = prefs.getString(KEY_EMAIL, null)
+        val key = email?.trim()?.lowercase()
+        val clean = name.trim()
+        val editor = prefs.edit().putString(KEY_NAME, clean)
+        if (key != null) {
+            if (clean.isEmpty()) editor.remove(nameKey(key)) else editor.putString(nameKey(key), clean)
+        }
+        editor.apply()
     }
 
-    private fun save(uid: String, email: String?, anonymous: Boolean) {
-        prefs.edit()
+    fun signOut() {
+        prefs.edit().remove(KEY_UID).remove(KEY_EMAIL).remove(KEY_ANON).remove(KEY_NAME).apply()
+    }
+
+    private fun save(uid: String, email: String?, anonymous: Boolean, name: String?) {
+        val editor = prefs.edit()
             .putString(KEY_UID, uid)
             .putString(KEY_EMAIL, email)
             .putBoolean(KEY_ANON, anonymous)
-            .apply()
+        if (name.isNullOrBlank()) editor.remove(KEY_NAME) else editor.putString(KEY_NAME, name)
+        editor.apply()
     }
 
     private fun newSalt(): String {
@@ -94,11 +112,13 @@ class LocalAuthStore(context: Context) {
 
     private fun acctKey(email: String) = "acct_$email"
     private fun emailKey(email: String) = "email_$email"
+    private fun nameKey(email: String) = "name_$email"
 
     private companion object {
         const val PREFS = "kafi_local_auth"
         const val KEY_UID = "session_uid"
         const val KEY_EMAIL = "session_email"
         const val KEY_ANON = "session_anon"
+        const val KEY_NAME = "session_name"
     }
 }

@@ -12,6 +12,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.auth.UserProfileChangeRequest
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -89,8 +90,9 @@ class AuthRepository(private val context: Context) {
         if (e.isBlank()) return fail("Enter your email address.")
         val localResult = local.signIn(e, password)
         if (localResult.isSuccess) {
-            _state.value = localResult.getOrThrow()
-            ensureCloudSession(e, password)
+            val localUser = localResult.getOrThrow()
+            _state.value = localUser
+            ensureCloudSession(e, password, localUser.displayName)
             return localResult
         }
         if (cloudAvailable()) {
@@ -100,13 +102,17 @@ class AuthRepository(private val context: Context) {
         return localResult
     }
 
-    suspend fun registerWithEmail(email: String, password: String): Result<AuthUser> {
+    suspend fun registerWithEmail(
+        email: String,
+        password: String,
+        name: String? = null
+    ): Result<AuthUser> {
         val e = email.trim()
         if (e.isBlank() || !e.contains("@")) return fail("Enter a valid email address.")
         if (password.length < 6) return fail("Password must be at least 6 characters.")
-        val result = local.register(e, password)
+        val result = local.register(e, password, name)
         result.onSuccess { _state.value = it }
-        if (result.isSuccess) ensureCloudSession(e, password)
+        if (result.isSuccess) ensureCloudSession(e, password, name)
         return result
     }
 
@@ -122,11 +128,11 @@ class AuthRepository(private val context: Context) {
     }
 
     /** Links an anonymous account to email/password so progress is preserved. */
-    suspend fun linkEmail(email: String, password: String): Result<AuthUser> {
+    suspend fun linkEmail(email: String, password: String, name: String? = null): Result<AuthUser> {
         val e = email.trim()
         if (e.isBlank() || !e.contains("@")) return fail("Enter a valid email address.")
         if (password.length < 6) return fail("Password must be at least 6 characters.")
-        val result = local.link(e, password)
+        val result = local.link(e, password, name)
         result.onSuccess { _state.value = it }
         if (result.isSuccess) {
             val linked = runCatching {
@@ -141,12 +147,41 @@ class AuthRepository(private val context: Context) {
             }.getOrNull()
             if (linked != null) {
                 _cloudError.value = null
+                if (!name.isNullOrBlank() && linked.displayName.isNullOrBlank()) {
+                    runCatching {
+                        linked.updateProfile(
+                            UserProfileChangeRequest.Builder().setDisplayName(name.trim()).build()
+                        ).await()
+                    }
+                }
                 _state.value = linked.toAuthUser()
             } else {
-                ensureCloudSession(e, password)
+                ensureCloudSession(e, password, name)
             }
         }
         return result
+    }
+
+    /**
+     * Renames the signed-in account: local store first (always works), then
+     * Firebase profile and the `accounts/{uid}` doc in the background.
+     */
+    suspend fun updateDisplayName(name: String): Result<AuthUser> {
+        val clean = name.trim()
+        if (clean.isEmpty()) return fail("Enter a name.")
+        if (clean.length > 60) return fail("Name is too long (max 60 characters).")
+        local.rename(clean)
+        runCatching {
+            val user = auth?.currentUser ?: return@runCatching
+            user.updateProfile(
+                UserProfileChangeRequest.Builder().setDisplayName(clean).build()
+            ).await()
+        }
+        val updated = _state.value?.copy(displayName = clean)
+            ?: currentUser?.copy(displayName = clean)
+        if (updated != null) _state.value = updated
+        return updated?.let { Result.success(it) }
+            ?: fail("Sign in first to set a name.")
     }
 
     /**
@@ -215,7 +250,11 @@ class AuthRepository(private val context: Context) {
      * signed in locally — cloud backup, the account doc and the tier are all
      * keyed by the Firebase uid, so without this they silently no-op.
      */
-    private suspend fun ensureCloudSession(email: String, password: String) {
+    private suspend fun ensureCloudSession(
+        email: String,
+        password: String,
+        name: String? = null
+    ) {
         if (!cloudAvailable()) {
             _cloudError.value = "Firebase isn't configured on this build."
             return
@@ -223,23 +262,35 @@ class AuthRepository(private val context: Context) {
         val a = auth ?: return
         if (a.currentUser?.email.equals(email, ignoreCase = true)) {
             _cloudError.value = null
+            applyCloudName(a.currentUser, name)
             return
         }
         val signedIn = runCatching { a.signInWithEmailAndPassword(email, password).await() }
         if (signedIn.isSuccess) {
             _cloudError.value = null
+            applyCloudName(a.currentUser, name)
             return
         }
         // The local account may predate its Firebase counterpart (the old
         // register path ignored this error) — create the Firebase user now.
         val created = runCatching { a.createUserWithEmailAndPassword(email, password).await() }
         _cloudError.value = if (created.isSuccess) {
+            applyCloudName(a.currentUser, name)
             null
         } else {
             readable(
                 created.exceptionOrNull() ?: signedIn.exceptionOrNull()
                     ?: IllegalStateException("Cloud sign-in failed")
             )
+        }
+    }
+
+    private suspend fun applyCloudName(user: FirebaseUser?, name: String?) {
+        if (user == null || name.isNullOrBlank() || !user.displayName.isNullOrBlank()) return
+        runCatching {
+            user.updateProfile(
+                UserProfileChangeRequest.Builder().setDisplayName(name.trim()).build()
+            ).await()
         }
     }
 
