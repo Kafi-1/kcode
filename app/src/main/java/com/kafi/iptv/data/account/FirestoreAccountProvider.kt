@@ -20,6 +20,17 @@ class FirestoreAccountProvider : AccountProvider {
     private val _tier = MutableStateFlow(AccountTier.GUEST)
     override val tier: StateFlow<AccountTier> = _tier.asStateFlow()
 
+    // Verification is granted separately for the Testing Center and for the
+    // Stream Finder. Requests are recorded on the account doc for the panel.
+    private val _testerAccess = MutableStateFlow(false)
+    val testerAccess: StateFlow<Boolean> = _testerAccess.asStateFlow()
+    private val _finderAccess = MutableStateFlow(false)
+    val finderAccess: StateFlow<Boolean> = _finderAccess.asStateFlow()
+    private val _testerRequested = MutableStateFlow(false)
+    val testerRequested: StateFlow<Boolean> = _testerRequested.asStateFlow()
+    private val _finderRequested = MutableStateFlow(false)
+    val finderRequested: StateFlow<Boolean> = _finderRequested.asStateFlow()
+
     private val _lastError = MutableStateFlow<String?>(null)
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
@@ -27,6 +38,10 @@ class FirestoreAccountProvider : AccountProvider {
         val uid = runCatching { FirebaseAuth.getInstance().currentUser?.uid }.getOrNull()
         if (uid.isNullOrBlank()) {
             _tier.value = AccountTier.GUEST
+            _testerAccess.value = false
+            _finderAccess.value = false
+            _testerRequested.value = false
+            _finderRequested.value = false
             return
         }
         runCatching {
@@ -36,6 +51,32 @@ class FirestoreAccountProvider : AccountProvider {
                 .get()
                 .await()
             _tier.value = AccountTier.fromName(snap.getString("tier"))
+            _testerAccess.value = snap.getBoolean("testerAccess") == true
+            _finderAccess.value = snap.getBoolean("finderAccess") == true
+            _testerRequested.value = snap.getTimestamp("testerRequestedAt") != null
+            _finderRequested.value = snap.getTimestamp("finderRequestedAt") != null
+        }
+    }
+
+    /**
+     * Records the user's verification request on their account doc. The rules
+     * only let an owner add these timestamps — the grants stay admin-only.
+     */
+    suspend fun requestAccess(finder: Boolean): Result<Unit> {
+        val uid = runCatching { FirebaseAuth.getInstance().currentUser?.uid }.getOrNull()
+        if (uid.isNullOrBlank()) {
+            return Result.failure(IllegalStateException("Sign in with an email account to request verification."))
+        }
+        return runCatching {
+            val field = if (finder) "finderRequestedAt" else "testerRequestedAt"
+            FirebaseFirestore.getInstance().collection(COLLECTION).document(uid)
+                .update(
+                    mapOf(
+                        field to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            if (finder) _finderRequested.value = true else _testerRequested.value = true
         }
     }
 

@@ -73,11 +73,17 @@ service cloud.firestore {
       // tier must stay identical to what is stored on the server (no
       // self-promotion). Admins can set any tier — that is the panel's
       // approve / suspend action.
+      // The owner may only touch profile fields and the verification-request
+      // timestamps. hasOnly() guarantees tier / testerAccess / finderAccess can
+      // never change here, so all grants stay admin-only.
       allow update: if isAdmin() || (
         isOwner(uid)
         && request.resource.data.tier == resource.data.tier
         && request.resource.data.diff(resource.data).affectedKeys()
-             .hasOnly(['email', 'name', 'updatedAt'])
+             .hasOnly([
+               'email', 'name', 'updatedAt',
+               'testerRequestedAt', 'finderRequestedAt'
+             ])
       );
 
       // Only admins may delete an account document.
@@ -125,8 +131,11 @@ service cloud.firestore {
     }
 
     // meta/{docId}: small config docs (e.g. meta/categories).
+    // meta/app_config drives the remote force-update freeze, so it must be
+    // readable before sign-in (a signed-out user could otherwise bypass it).
+    // It contains no secrets. All other meta docs stay signed-in only.
     match /meta/{docId} {
-      allow read: if isSignedIn();
+      allow read: if docId == 'app_config' || isSignedIn();
       allow write: if isAdmin();
     }
 

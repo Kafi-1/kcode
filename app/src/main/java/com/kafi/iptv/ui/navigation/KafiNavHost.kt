@@ -6,9 +6,14 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.kafi.iptv.data.remote.AppGate
+import com.kafi.iptv.ui.update.UpdateRequiredScreen
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
@@ -39,6 +44,7 @@ import com.kafi.iptv.ui.testing.DirectUrlTesterScreen
 import com.kafi.iptv.ui.testing.TestHistoryScreen
 import com.kafi.iptv.ui.testing.TesterScreen
 import com.kafi.iptv.ui.testing.TestingCenterScreen
+import com.kafi.iptv.ui.testing.VerificationGate
 import com.kafi.iptv.ui.theme.KafiTheme
 
 /** Small settle window so one edit doesn't fire several backup passes. */
@@ -52,8 +58,27 @@ fun KafiAppRoot() {
         .collectAsStateWithLifecycle(initialValue = AppSettings())
     val authUser by container.authRepository.authState
         .collectAsStateWithLifecycle(initialValue = null)
+    val gate by container.remoteConfigRepository.state.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+
+    // Re-check the admin's app config whenever the app comes to the foreground,
+    // so a freeze/force-update takes effect without a cold start.
+    LifecycleResumeEffect(Unit) {
+        scope.launch { container.remoteConfigRepository.refresh() }
+        onPauseOrDispose { }
+    }
 
     KafiTheme(themeMode = settings.themeMode) {
+        val blocked = gate as? AppGate.Blocked
+        if (blocked != null) {
+            UpdateRequiredScreen(
+                message = blocked.message,
+                updateUrl = blocked.updateUrl,
+                installedVersion = container.remoteConfigRepository.installedVersionName
+            )
+            return@KafiTheme
+        }
+
         val navController = rememberNavController()
         val backStackEntry by navController.currentBackStackEntryAsState()
         val currentRoute = backStackEntry?.destination?.route
@@ -150,11 +175,22 @@ fun KafiAppRoot() {
                     arguments = listOf(navArgument(Routes.ARG_TESTER_KIND) { type = NavType.StringType })
                 ) { entry ->
                     val kind = entry.arguments?.getString(Routes.ARG_TESTER_KIND) ?: return@composable
-                    TesterScreen(
-                        kind = kind,
-                        onBack = { navController.popBackStack() },
-                        onPlayUrl = { navController.navigate(Routes.directTester(it)) }
-                    )
+                    val testerAccess by container.accountProvider.testerAccess.collectAsStateWithLifecycle()
+                    val testerRequested by container.accountProvider.testerRequested.collectAsStateWithLifecycle()
+                    LaunchedEffect(Unit) { container.accountProvider.refresh() }
+                    if (testerAccess) {
+                        TesterScreen(
+                            kind = kind,
+                            onBack = { navController.popBackStack() },
+                            onPlayUrl = { navController.navigate(Routes.directTester(it)) }
+                        )
+                    } else {
+                        VerificationGate(
+                            finder = false,
+                            requested = testerRequested,
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
                 }
                 composable(
                     Routes.DIRECT_TESTER,
@@ -165,16 +201,38 @@ fun KafiAppRoot() {
                         }
                     )
                 ) { entry ->
-                    DirectUrlTesterScreen(
-                        onBack = { navController.popBackStack() },
-                        initialUrl = entry.arguments?.getString(Routes.ARG_URL).orEmpty()
-                    )
+                    val testerAccess by container.accountProvider.testerAccess.collectAsStateWithLifecycle()
+                    val testerRequested by container.accountProvider.testerRequested.collectAsStateWithLifecycle()
+                    LaunchedEffect(Unit) { container.accountProvider.refresh() }
+                    if (testerAccess) {
+                        DirectUrlTesterScreen(
+                            onBack = { navController.popBackStack() },
+                            initialUrl = entry.arguments?.getString(Routes.ARG_URL).orEmpty()
+                        )
+                    } else {
+                        VerificationGate(
+                            finder = false,
+                            requested = testerRequested,
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
                 }
                 composable(Routes.FINDER) {
-                    StreamFinderScreen(
-                        onBack = { navController.popBackStack() },
-                        onPlay = { navController.navigate(Routes.directTester(it)) }
-                    )
+                    val finderAccess by container.accountProvider.finderAccess.collectAsStateWithLifecycle()
+                    val finderRequested by container.accountProvider.finderRequested.collectAsStateWithLifecycle()
+                    LaunchedEffect(Unit) { container.accountProvider.refresh() }
+                    if (finderAccess) {
+                        StreamFinderScreen(
+                            onBack = { navController.popBackStack() },
+                            onPlay = { navController.navigate(Routes.directTester(it)) }
+                        )
+                    } else {
+                        VerificationGate(
+                            finder = true,
+                            requested = finderRequested,
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
                 }
                 composable(Routes.ADD_PLAYLIST) {
                     AddPlaylistScreen(

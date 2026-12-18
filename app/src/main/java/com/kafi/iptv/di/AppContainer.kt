@@ -10,6 +10,7 @@ import com.kafi.iptv.data.repository.HistoryRepository
 import com.kafi.iptv.data.account.FirestoreAccountProvider
 import com.kafi.iptv.data.auth.AuthRepository
 import com.kafi.iptv.data.prefs.TestHistoryStore
+import com.kafi.iptv.data.remote.RemoteConfigRepository
 import com.kafi.iptv.data.repository.PlaylistRepository
 import com.kafi.iptv.data.security.CredentialVault
 import com.kafi.iptv.data.sync.PlaylistSyncRepository
@@ -23,6 +24,7 @@ class AppContainer(context: Context) {
     val credentialVault = CredentialVault(appContext)
     val authRepository = AuthRepository(appContext)
     val accountProvider = FirestoreAccountProvider()
+    val remoteConfigRepository = RemoteConfigRepository(appContext)
     val testHistoryStore = TestHistoryStore(appContext)
 
     val playlistRepository =
