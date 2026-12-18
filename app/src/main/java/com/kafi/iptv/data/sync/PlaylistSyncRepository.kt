@@ -5,13 +5,11 @@ import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.kafi.iptv.data.account.AccountProvider
-import com.kafi.iptv.data.local.entity.ChannelEntity
 import com.kafi.iptv.data.model.AccountTier
-import com.kafi.iptv.data.model.ContentType
+import com.kafi.iptv.data.model.AutoUpdateMode
 import com.kafi.iptv.data.model.PlaylistType
 import com.kafi.iptv.data.model.TestReport
 import com.kafi.iptv.data.repository.PlaylistRepository
-import com.kafi.iptv.util.StableIds
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -21,10 +19,15 @@ import kotlinx.coroutines.tasks.await
 /**
  * Mirrors user data to `users/{uid}/...` in Firestore for cloud backup/restore.
  *
- * Secrets (Xtream passwords, MAC addresses) stored in the vault are **never**
- * uploaded — only non-secret channel/playlist fields and test history. The
- * local DB stays the source of truth. Restore is gated on the server-mirrored
- * account tier: only [AccountTier.APPROVED] accounts may pull data back down.
+ * Only playlist headers are stored in the cloud — never channels:
+ *  * XTREAM     → name, source (server URL), username, password
+ *  * MAC_PORTAL → name, source (portal), mac
+ *  * URL / JSON / M3U → name, source (playlist URL)
+ * plus small header metadata (epgUrl, channelCount, autoUpdateMode, isActive).
+ * Channels are re-fetched from the source after a restore. Legacy per-channel
+ * docs from older builds are deleted on sync. The local DB stays the source of
+ * truth. Restore is gated on the server-mirrored account tier: only
+ * [AccountTier.APPROVED] accounts may pull data back down.
  */
 class PlaylistSyncRepository(
     private val repo: PlaylistRepository,
@@ -57,20 +60,21 @@ class PlaylistSyncRepository(
         return result
     }
 
-    /** Full backup of playlists/channels (same as [backupAll], used by the profile action). */
+    /** Full backup of playlists (same as [backupAll], used by the profile action). */
     suspend fun backupPlaylists(): Result<Int> = backupAll()
 
     /**
-     * Full backup: every playlist header, every channel (non-secret fields) and
-     * the provided test history. Returns the number of playlists written.
+     * Full backup: every playlist header (credentials included) plus the
+     * provided test history. Returns the number of playlists written.
      */
     suspend fun backupAll(testHistory: List<TestReport> = emptyList()): Result<Int> = runCatching {
         val uid = requireUid()
         val db = FirebaseFirestore.getInstance()
         val playlistsCol = db.collection("users").document(uid).collection("playlists")
         // Batched writes: auto-sync now fires on every edit, so writing each
-        // channel as its own round-trip would be far too slow on large lists.
+        // playlist as its own round-trip would be far too slow on large lists.
         val writes = mutableListOf<Pair<DocumentReference, Map<String, Any>>>()
+        val legacyChannelDocs = mutableListOf<DocumentReference>()
         var count = 0
         repo.allPlaylists().forEach { p ->
             val doc = playlistsCol.document(p.id.toString())
@@ -79,6 +83,15 @@ class PlaylistSyncRepository(
                 put("type", p.type.name)
                 p.source?.let { put("source", it) }
                 p.username?.let { put("username", it) }
+                if (p.type == PlaylistType.XTREAM && p.username != null) {
+                    // Xtream passwords live in the vault, not in the Room DB.
+                    val password = runCatching { repo.passwordFor(p) }.getOrNull()
+                    if (!password.isNullOrEmpty()) put("password", password)
+                }
+                if (p.type == PlaylistType.MAC_PORTAL) {
+                    val mac = runCatching { repo.macFor(p.id) }.getOrNull()
+                    if (!mac.isNullOrEmpty()) put("mac", mac)
+                }
                 p.epgUrl?.let { put("epgUrl", it) }
                 put("channelCount", p.channelCount)
                 put("lastUpdated", p.lastUpdated)
@@ -86,24 +99,10 @@ class PlaylistSyncRepository(
                 put("isActive", p.isActive)
                 put("updatedAt", FieldValue.serverTimestamp())
             }
-            val channelsCol = doc.collection("channels")
-            repo.getChannels(p.id).forEachIndexed { i, c ->
-                writes += channelsCol.document(i.toString()) to buildMap {
-                    put("name", c.name)
-                    put("streamUrl", c.streamUrl)
-                    c.logoUrl?.let { put("logoUrl", it) }
-                    c.category?.let { put("category", it) }
-                    c.tvgId?.let { put("tvgId", it) }
-                    c.tvgName?.let { put("tvgName", it) }
-                    c.tvgCountry?.let { put("tvgCountry", it) }
-                    c.tvgLanguage?.let { put("tvgLanguage", it) }
-                    c.channelNumber?.let { put("channelNumber", it) }
-                    put("position", c.position)
-                    c.extraAttrs?.let { put("extraAttrs", it) }
-                    put("contentType", c.contentType)
-                    put("stableId", c.stableId)
-                }
-            }
+            // Older builds mirrored every channel (with its stream URL) under
+            // playlists/{id}/channels — remove those so only the header remains.
+            legacyChannelDocs += doc.collection("channels").limit(CLEANUP_LIMIT)
+                .get().await().documents.map { it.reference }
             count++
         }
         val testsCol = db.collection("users").document(uid).collection("tests")
@@ -121,13 +120,20 @@ class PlaylistSyncRepository(
             chunk.forEach { (ref, data) -> batch.set(ref, data) }
             batch.commit().await()
         }
+        if (legacyChannelDocs.isNotEmpty()) {
+            legacyChannelDocs.chunked(BATCH_LIMIT).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { batch.delete(it) }
+                batch.commit().await()
+            }
+        }
         count
     }.also { record(it) }
 
     /**
-     * Restores all backed-up playlists + channels into the local DB. Requires an
-     * APPROVED account; credentials are absent by design, so restored Xtream/MAC
-     * playlists will ask the user to re-enter them.
+     * Restores all backed-up playlists into the local DB. Requires an APPROVED
+     * account. Channels aren't stored in the cloud, so remote playlists are
+     * re-fetched from their source right after restoring the header.
      */
     suspend fun restoreAll(): Result<Int> = runCatching {
         val uid = requireUid()
@@ -145,35 +151,21 @@ class PlaylistSyncRepository(
             val type = runCatching {
                 PlaylistType.valueOf(doc.getString("type") ?: PlaylistType.CUSTOM.name)
             }.getOrDefault(PlaylistType.CUSTOM)
+            val autoUpdateMode = runCatching {
+                AutoUpdateMode.valueOf(doc.getString("autoUpdateMode") ?: AutoUpdateMode.MANUAL.name)
+            }.getOrDefault(AutoUpdateMode.MANUAL)
             val newId = repo.restorePlaylist(
                 name = name,
                 type = type,
                 source = doc.getString("source"),
                 username = doc.getString("username"),
-                epgUrl = doc.getString("epgUrl")
+                epgUrl = doc.getString("epgUrl"),
+                password = doc.getString("password"),
+                mac = doc.getString("mac"),
+                autoUpdateMode = autoUpdateMode,
+                isActive = doc.getBoolean("isActive") ?: false
             )
-            val channels = doc.reference.collection("channels").get().await().documents.mapNotNull { c ->
-                val url = c.getString("streamUrl") ?: return@mapNotNull null
-                val chName = c.getString("name") ?: url
-                ChannelEntity(
-                    playlistId = newId,
-                    name = chName,
-                    streamUrl = url,
-                    logoUrl = c.getString("logoUrl"),
-                    category = c.getString("category"),
-                    tvgId = c.getString("tvgId"),
-                    tvgName = c.getString("tvgName"),
-                    tvgCountry = c.getString("tvgCountry"),
-                    tvgLanguage = c.getString("tvgLanguage"),
-                    channelNumber = c.getString("channelNumber"),
-                    position = (c.getLong("position") ?: 0L).toInt(),
-                    extraAttrs = c.getString("extraAttrs"),
-                    contentType = c.getString("contentType") ?: ContentType.LIVE,
-                    stableId = c.getString("stableId")
-                        ?: StableIds.compute(c.getString("tvgId"), url, chName)
-                )
-            }
-            repo.restoreChannels(newId, channels)
+            if (type.isRemote) runCatching { repo.refresh(newId) }
             restored++
         }
         restored
@@ -196,5 +188,8 @@ class PlaylistSyncRepository(
     private companion object {
         /** Firestore caps a batch at 500 writes; leave headroom. */
         const val BATCH_LIMIT = 400
+
+        /** Legacy channel docs removed per sync pass. */
+        const val CLEANUP_LIMIT = 400L
     }
 }

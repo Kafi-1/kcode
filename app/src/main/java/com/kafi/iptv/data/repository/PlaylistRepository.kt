@@ -205,36 +205,38 @@ class PlaylistRepository(
     suspend fun createCustomPlaylist(name: String): Long =
         playlistDao.insert(PlaylistEntity(name = name, type = PlaylistType.CUSTOM))
 
-    // ---- Full backup / restore helpers ----------------------------------
+    // ---- Cloud backup / restore helpers ---------------------------------
 
-    /** All channels in a playlist (including hidden), for cloud backup. */
-    suspend fun getChannels(playlistId: Long): List<ChannelEntity> = channelDao.getForPlaylist(playlistId)
-
-    /** Recreates a playlist header from a backup (credentials are never uploaded). */
+    /**
+     * Recreates a playlist header from a cloud backup. Credentials (Xtream
+     * password, MAC) go straight into the vault, never into the DB.
+     */
     suspend fun restorePlaylist(
         name: String,
         type: PlaylistType,
         source: String?,
         username: String?,
-        epgUrl: String?
-    ): Long = playlistDao.insert(
-        PlaylistEntity(name = name, type = type, source = source, username = username, epgUrl = epgUrl)
-    )
-
-    /** Inserts backed-up channels into [playlistId] with fresh ids. */
-    suspend fun restoreChannels(playlistId: Long, channels: List<ChannelEntity>) =
-        withContext(Dispatchers.IO) {
-            if (channels.isEmpty()) return@withContext
-            val entities = channels.mapIndexed { index, c ->
-                c.copy(id = 0, playlistId = playlistId, position = index)
-            }
-            channelDao.insertAll(entities)
-            playlistDao.updateCount(
-                playlistId,
-                channelDao.countForPlaylist(playlistId),
-                System.currentTimeMillis()
+        epgUrl: String?,
+        password: String? = null,
+        mac: String? = null,
+        autoUpdateMode: AutoUpdateMode = AutoUpdateMode.MANUAL,
+        isActive: Boolean = false
+    ): Long {
+        val id = playlistDao.insert(
+            PlaylistEntity(
+                name = name,
+                type = type,
+                source = source,
+                username = username,
+                epgUrl = epgUrl,
+                autoUpdateMode = autoUpdateMode,
+                isActive = isActive
             )
-        }
+        )
+        if (!password.isNullOrEmpty()) vault.put(passwordKey(id), password)
+        if (!mac.isNullOrEmpty()) vault.put(macKey(id), mac)
+        return id
+    }
 
     // ---- Append into an existing playlist (Playlist Builder) -------------
 
