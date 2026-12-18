@@ -20,6 +20,9 @@ class FirestoreAccountProvider : AccountProvider {
     private val _tier = MutableStateFlow(AccountTier.GUEST)
     override val tier: StateFlow<AccountTier> = _tier.asStateFlow()
 
+    private val _lastError = MutableStateFlow<String?>(null)
+    val lastError: StateFlow<String?> = _lastError.asStateFlow()
+
     override suspend fun refresh() {
         val uid = runCatching { FirebaseAuth.getInstance().currentUser?.uid }.getOrNull()
         if (uid.isNullOrBlank()) {
@@ -36,21 +39,32 @@ class FirestoreAccountProvider : AccountProvider {
         }
     }
 
-    /** Creates the account document on first sign-in (anonymous → GUEST, else PENDING). */
-    suspend fun ensureAccount(uid: String, anonymous: Boolean) {
+    /**
+     * Creates the account document on first sign-in (anonymous → GUEST, else
+     * PENDING) and refreshes the tier. Keyed by the Firebase uid — the local
+     * offline account uid is not a Firestore identity and its writes are
+     * rejected by the rules.
+     */
+    suspend fun ensureAccount(anonymous: Boolean, email: String?) {
         runCatching {
+            val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return@runCatching
             val ref = FirebaseFirestore.getInstance().collection(COLLECTION).document(uid)
             val snap = ref.get().await()
             if (!snap.exists()) {
                 ref.set(
                     mapOf(
                         "tier" to if (anonymous) AccountTier.GUEST.name else AccountTier.PENDING.name,
-                        "createdAt" to FieldValue.serverTimestamp()
+                        "email" to email,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
+            } else if (email != null && snap.getString("email") == null) {
+                ref.update("email" to email).await()
             }
             refresh()
-        }
+        }.onSuccess { _lastError.value = null }
+            .onFailure { _lastError.value = it.message ?: "Account sync failed" }
     }
 
     private companion object {

@@ -38,7 +38,7 @@ class KafiApp : Application() {
         appScope.launch {
             container.authRepository.authState.collect { user ->
                 if (user != null) {
-                    container.accountProvider.ensureAccount(user.uid, user.isAnonymous)
+                    container.accountProvider.ensureAccount(user.isAnonymous, user.email)
                 } else {
                     container.accountProvider.refresh()
                 }

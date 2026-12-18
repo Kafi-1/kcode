@@ -6,9 +6,17 @@ on:
   pull_request:
   workflow_dispatch:
 
+# One build at a time per ref: two pushes would otherwise race to replace the
+# same rolling-release asset.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -63,6 +71,31 @@ jobs:
           name: kafi-iptv-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+      # Gradle names the output app-debug.apk; the release asset (and therefore
+      # the direct URL) needs a stable, descriptive name.
+      - name: Stage APK under a stable name
+        run: |
+          mkdir -p release-asset
+          cp "$(ls app/build/outputs/apk/debug/*.apk | head -1)" release-asset/kafi-iptv-debug.apk
+          ls -l release-asset/
+
+      # Actions artifacts need a token to download even on a public repo, and
+      # their signed URLs expire within minutes. A release asset is a plain
+      # public URL that curl/IDM can fetch and resume without auth.
+      - name: Publish to rolling release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk-latest
+          name: Kafi IPTV (latest debug APK)
+          body: |
+            Auto-built from `${{ github.sha }}`.
+
+            Direct download (no login needed, resumable):
+            https://github.com/${{ github.repository }}/releases/download/apk-latest/kafi-iptv-debug.apk
+          files: release-asset/kafi-iptv-debug.apk
+          fail_on_unmatched_files: true
 
       - name: Upload lint report
         if: always()

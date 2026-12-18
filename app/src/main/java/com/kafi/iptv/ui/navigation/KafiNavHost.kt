@@ -64,10 +64,8 @@ fun KafiAppRoot() {
                     container.testHistoryStore.history
                 ) { _, _ -> Unit }.collectLatest {
                     delay(2000)
-                    runCatching {
-                        val history = container.testHistoryStore.history.first()
-                        container.playlistSyncRepository.backupAll(history)
-                    }
+                    val history = container.testHistoryStore.history.first()
+                    container.playlistSyncRepository.backupAll(history)
                 }
             }
         }

@@ -90,6 +90,12 @@ class SettingsViewModel(container: AppContainer) : ViewModel() {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), authRepo.currentUser)
     val tier = accountProvider.tier
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AccountTier.GUEST)
+    val cloudError = authRepo.cloudError
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    val syncError = syncRepo.lastSyncError
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    val accountError = accountProvider.lastError
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
     val busy = MutableStateFlow(false)
     val message = MutableStateFlow<String?>(null)
 
@@ -172,6 +178,9 @@ fun SettingsScreen(
     val settings by vm.settings.collectAsStateWithLifecycle()
     val user by vm.user.collectAsStateWithLifecycle()
     val tier by vm.tier.collectAsStateWithLifecycle()
+    val cloudError by vm.cloudError.collectAsStateWithLifecycle()
+    val syncError by vm.syncError.collectAsStateWithLifecycle()
+    val accountError by vm.accountError.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
@@ -248,6 +257,18 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall
                     )
+                    val cloudProblem = cloudError ?: syncError ?: accountError
+                    if (u != null) {
+                        Text(
+                            if (cloudProblem != null) "Cloud sync: $cloudProblem" else "Cloud sync: active",
+                            color = if (cloudProblem != null) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (u == null) {
                             Button(

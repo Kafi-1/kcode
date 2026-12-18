@@ -14,6 +14,7 @@ import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.tasks.await
 
@@ -39,6 +40,17 @@ class AuthRepository(private val context: Context) {
     private val _state = MutableStateFlow(initialUser())
     val authState: Flow<AuthUser?> = _state.asStateFlow()
 
+    /**
+     * Why the last Firebase (cloud) sign-in failed, or null when a cloud
+     * session exists. Local sign-in never fails because of this — it only
+     * disables cloud backup/tier until re-established.
+     */
+    private val _cloudError = MutableStateFlow<String?>(null)
+    val cloudError: StateFlow<String?> = _cloudError.asStateFlow()
+
+    /** Firebase uid used by cloud data (`accounts/`, `users/`); null without a cloud session. */
+    val cloudUid: String? get() = runCatching { auth?.currentUser?.uid }.getOrNull()
+
     init {
         auth?.addAuthStateListener { fbAuth ->
             _state.value = fbAuth.currentUser?.toAuthUser() ?: local.current()
@@ -56,7 +68,19 @@ class AuthRepository(private val context: Context) {
         val user = local.signInGuest()
         _state.value = user
         // Best-effort: a cloud guest session enables the account tier + backup.
-        runCatching { auth?.signInAnonymously()?.await() }
+        val cloudResult = runCatching { auth?.signInAnonymously()?.await() }
+        val cloudUser = cloudResult.getOrNull()?.user
+        if (cloudUser != null) {
+            _cloudError.value = null
+            val signedIn = cloudUser.toAuthUser()
+            _state.value = signedIn
+            return Result.success(signedIn)
+        }
+        _cloudError.value = if (!cloudAvailable()) {
+            "Firebase isn't configured on this build."
+        } else {
+            readable(cloudResult.exceptionOrNull() ?: IllegalStateException("Cloud sign-in failed"))
+        }
         return Result.success(user)
     }
 
@@ -66,7 +90,7 @@ class AuthRepository(private val context: Context) {
         val localResult = local.signIn(e, password)
         if (localResult.isSuccess) {
             _state.value = localResult.getOrThrow()
-            runCatching { auth?.signInWithEmailAndPassword(e, password)?.await() }
+            ensureCloudSession(e, password)
             return localResult
         }
         if (cloudAvailable()) {
@@ -82,7 +106,7 @@ class AuthRepository(private val context: Context) {
         if (password.length < 6) return fail("Password must be at least 6 characters.")
         val result = local.register(e, password)
         result.onSuccess { _state.value = it }
-        if (result.isSuccess) runCatching { auth?.createUserWithEmailAndPassword(e, password)?.await() }
+        if (result.isSuccess) ensureCloudSession(e, password)
         return result
     }
 
@@ -104,11 +128,22 @@ class AuthRepository(private val context: Context) {
         if (password.length < 6) return fail("Password must be at least 6 characters.")
         val result = local.link(e, password)
         result.onSuccess { _state.value = it }
-        if (result.isSuccess && cloudAvailable()) {
-            runCatching {
-                val user = auth!!.currentUser
+        if (result.isSuccess) {
+            val linked = runCatching {
+                val current = auth?.currentUser
                 val cred = EmailAuthProvider.getCredential(e, password)
-                if (user != null && user.isAnonymous) user.linkWithCredential(cred).await()
+                when {
+                    current == null -> null
+                    current.isAnonymous -> current.linkWithCredential(cred).await().user
+                    current.email.equals(e, ignoreCase = true) -> current
+                    else -> null
+                }
+            }.getOrNull()
+            if (linked != null) {
+                _cloudError.value = null
+                _state.value = linked.toAuthUser()
+            } else {
+                ensureCloudSession(e, password)
             }
         }
         return result
@@ -169,10 +204,44 @@ class AuthRepository(private val context: Context) {
                 GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN).build()
             ).signOut()
         }
+        _cloudError.value = null
         _state.value = null
     }
 
     // ---- internals ------------------------------------------------------
+
+    /**
+     * Makes sure a Firebase session exists for an email that has already been
+     * signed in locally — cloud backup, the account doc and the tier are all
+     * keyed by the Firebase uid, so without this they silently no-op.
+     */
+    private suspend fun ensureCloudSession(email: String, password: String) {
+        if (!cloudAvailable()) {
+            _cloudError.value = "Firebase isn't configured on this build."
+            return
+        }
+        val a = auth ?: return
+        if (a.currentUser?.email.equals(email, ignoreCase = true)) {
+            _cloudError.value = null
+            return
+        }
+        val signedIn = runCatching { a.signInWithEmailAndPassword(email, password).await() }
+        if (signedIn.isSuccess) {
+            _cloudError.value = null
+            return
+        }
+        // The local account may predate its Firebase counterpart (the old
+        // register path ignored this error) — create the Firebase user now.
+        val created = runCatching { a.createUserWithEmailAndPassword(email, password).await() }
+        _cloudError.value = if (created.isSuccess) {
+            null
+        } else {
+            readable(
+                created.exceptionOrNull() ?: signedIn.exceptionOrNull()
+                    ?: IllegalStateException("Cloud sign-in failed")
+            )
+        }
+    }
 
     private fun initialUser(): AuthUser? =
         runCatching { auth?.currentUser?.toAuthUser() }.getOrNull() ?: local.current()

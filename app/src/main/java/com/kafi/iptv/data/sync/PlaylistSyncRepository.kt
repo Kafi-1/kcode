@@ -11,6 +11,9 @@ import com.kafi.iptv.data.model.PlaylistType
 import com.kafi.iptv.data.model.TestReport
 import com.kafi.iptv.data.repository.PlaylistRepository
 import com.kafi.iptv.util.StableIds
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.tasks.await
 
@@ -27,37 +30,36 @@ class PlaylistSyncRepository(
     private val accountProvider: AccountProvider
 ) {
 
-    private fun uidOrNull(): String? =
-        runCatching { FirebaseAuth.getInstance().currentUser?.uid }.getOrNull()
+    private val _lastSyncError = MutableStateFlow<String?>(null)
+    val lastSyncError: StateFlow<String?> = _lastSyncError.asStateFlow()
 
-    /** Metadata-only playlist mirror (kept for the profile quick-backup action). */
-    suspend fun backupPlaylists(): Result<Int> = runCatching {
-        val uid = uidOrNull() ?: error("Not signed in")
-        val col = FirebaseFirestore.getInstance()
-            .collection("users").document(uid).collection("playlists")
-        var count = 0
-        repo.allPlaylists().forEach { p ->
-            col.document(p.id.toString()).set(
-                mapOf(
-                    "name" to p.name,
-                    "type" to p.type.name,
-                    "channelCount" to p.channelCount,
-                    "lastUpdated" to p.lastUpdated,
-                    "autoUpdateMode" to p.autoUpdateMode.name,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            count++
-        }
-        count
+    /**
+     * Cloud writes are keyed by the Firebase uid. The local-first sign-in uid is
+     * a different value, so a missing Firebase session must surface as an error
+     * instead of silently writing nowhere.
+     */
+    private fun requireUid(): String {
+        val uid = runCatching { FirebaseAuth.getInstance().currentUser?.uid }
+            .getOrElse { throw IllegalStateException("Firebase isn't configured on this build: ${it.message}") }
+        return uid ?: throw IllegalStateException(
+            "Cloud session missing — sign out and sign in again so Firebase can create one"
+        )
     }
+
+    private fun <T> record(result: Result<T>): Result<T> {
+        _lastSyncError.value = result.exceptionOrNull()?.message
+        return result
+    }
+
+    /** Full backup of playlists/channels (same as [backupAll], used by the profile action). */
+    suspend fun backupPlaylists(): Result<Int> = backupAll()
 
     /**
      * Full backup: every playlist header, every channel (non-secret fields) and
      * the provided test history. Returns the number of playlists written.
      */
     suspend fun backupAll(testHistory: List<TestReport> = emptyList()): Result<Int> = runCatching {
-        val uid = uidOrNull() ?: error("Not signed in")
+        val uid = requireUid()
         val db = FirebaseFirestore.getInstance()
         val playlistsCol = db.collection("users").document(uid).collection("playlists")
         var count = 0
@@ -112,7 +114,7 @@ class PlaylistSyncRepository(
             ).await()
         }
         count
-    }
+    }.also { record(it) }
 
     /**
      * Restores all backed-up playlists + channels into the local DB. Requires an
@@ -120,10 +122,12 @@ class PlaylistSyncRepository(
      * playlists will ask the user to re-enter them.
      */
     suspend fun restoreAll(): Result<Int> = runCatching {
-        val uid = uidOrNull() ?: error("Not signed in")
+        val uid = requireUid()
         accountProvider.refresh()
         val tier = accountProvider.tier.first()
-        if (tier != AccountTier.APPROVED) error("Approval required")
+        if (tier != AccountTier.APPROVED) {
+            error("Approval required — current tier is ${tier.name}; approve this account in the admin panel")
+        }
         val db = FirebaseFirestore.getInstance()
         val playlistsSnap = db.collection("users").document(uid).collection("playlists")
             .get().await()
@@ -165,14 +169,14 @@ class PlaylistSyncRepository(
             restored++
         }
         restored
-    }
+    }.also { record(it) }
 
     /** Reads one page of remote metadata, ordered by name. */
     suspend fun pullPlaylists(
         pageSize: Long = 20,
         startAfterName: String? = null
     ): Result<List<Map<String, Any?>>> = runCatching {
-        val uid = uidOrNull() ?: error("Not signed in")
+        val uid = requireUid()
         var query = FirebaseFirestore.getInstance()
             .collection("users").document(uid).collection("playlists")
             .orderBy("name")
