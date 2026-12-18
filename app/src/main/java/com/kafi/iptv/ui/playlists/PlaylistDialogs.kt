@@ -136,19 +136,20 @@ fun AutoUpdateDialog(
 
 /**
  * Edits a playlist's name plus the fields relevant to its type (server/portal
- * URL, username, password). Secret fields are shown blank unless the user types
- * a replacement; leaving them blank keeps the stored value.
+ * URL, username, password, portal MAC). Secret fields are shown blank unless the
+ * user types a replacement; leaving them blank keeps the stored value.
  */
 @Composable
 fun ManagePlaylistDialog(
     playlist: PlaylistEntity,
     onDismiss: () -> Unit,
-    onConfirm: (name: String, source: String?, username: String?, password: String?) -> Unit
+    onConfirm: (name: String, source: String?, username: String?, password: String?, mac: String?) -> Unit
 ) {
     var name by remember { mutableStateOf(playlist.name) }
     var source by remember { mutableStateOf(playlist.source.orEmpty()) }
     var username by remember { mutableStateOf(playlist.username.orEmpty()) }
     var password by remember { mutableStateOf("") }
+    var mac by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
 
     val needsSource = playlist.type in setOf(
@@ -157,6 +158,7 @@ fun ManagePlaylistDialog(
     )
     val needsUser = playlist.type == PlaylistType.XTREAM
     val needsPass = playlist.type == PlaylistType.XTREAM
+    val needsMac = playlist.type == PlaylistType.MAC_PORTAL
 
     val sourceLabel = when (playlist.type) {
         PlaylistType.XTREAM -> stringResource(R.string.server_url)
@@ -216,6 +218,17 @@ fun ManagePlaylistDialog(
                         colors = fieldColors()
                     )
                 }
+                if (needsMac) {
+                    OutlinedTextField(
+                        value = mac,
+                        onValueChange = { mac = it },
+                        singleLine = true,
+                        label = { Text("MAC address") },
+                        placeholder = { Text("00:1A:79:00:00:00") },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = fieldColors()
+                    )
+                }
             }
         },
         confirmButton = {
@@ -225,7 +238,8 @@ fun ManagePlaylistDialog(
                         name.trim().ifBlank { playlist.name },
                         source.takeIf { needsSource }?.trim()?.ifBlank { null } ?: playlist.source,
                         username.takeIf { needsUser }?.trim(),
-                        password.takeIf { needsPass }?.takeIf { it.isNotEmpty() }
+                        password.takeIf { needsPass }?.takeIf { it.isNotEmpty() },
+                        mac.takeIf { needsMac }?.trim()?.takeIf { it.isNotEmpty() }
                     )
                     onDismiss()
                 }

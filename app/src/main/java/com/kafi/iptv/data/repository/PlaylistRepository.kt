@@ -479,12 +479,14 @@ class PlaylistRepository(
         name: String,
         source: String?,
         username: String?,
-        password: String?
+        password: String?,
+        mac: String? = null
     ) {
         playlistDao.update(
             playlist.copy(name = name, source = source, username = username, password = null)
         )
         if (!password.isNullOrEmpty()) vault.put(passwordKey(playlist.id), password)
+        if (!mac.isNullOrEmpty()) vault.put(macKey(playlist.id), mac.trim())
     }
 
     /** Moves any legacy plaintext passwords into the vault (one-time). */

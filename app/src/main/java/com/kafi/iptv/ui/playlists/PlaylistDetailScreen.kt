@@ -125,10 +125,15 @@ class PlaylistDetailViewModel(container: AppContainer, val playlistId: Long) : V
         repo.setAutoUpdateMode(playlistId, mode)
     }
 
-    fun updateMeta(name: String, source: String?, username: String?, password: String?) =
-        viewModelScope.launch {
-            playlist.value?.let { repo.updatePlaylist(it, name, source, username, password) }
-        }
+    fun updateMeta(
+        name: String,
+        source: String?,
+        username: String?,
+        password: String?,
+        mac: String?
+    ) = viewModelScope.launch {
+        playlist.value?.let { repo.updatePlaylist(it, name, source, username, password, mac) }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -215,8 +220,8 @@ fun PlaylistDetailScreen(
             ManagePlaylistDialog(
                 playlist = p,
                 onDismiss = { showManage = false },
-                onConfirm = { name, source, username, password ->
-                    vm.updateMeta(name, source, username, password)
+                onConfirm = { name, source, username, password, mac ->
+                    vm.updateMeta(name, source, username, password, mac)
                 }
             )
         }

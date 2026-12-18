@@ -97,9 +97,10 @@ class HomeViewModel(container: AppContainer) : ViewModel() {
         name: String,
         source: String?,
         username: String?,
-        password: String?
+        password: String?,
+        mac: String?
     ) = viewModelScope.launch {
-        repo.updatePlaylist(playlist, name, source, username, password)
+        repo.updatePlaylist(playlist, name, source, username, password, mac)
     }
 
     fun setAutoUpdate(id: Long, mode: AutoUpdateMode) = viewModelScope.launch {
@@ -149,8 +150,8 @@ fun HomeScreen(
         ManagePlaylistDialog(
             playlist = p,
             onDismiss = { manageTarget = null },
-            onConfirm = { name, source, username, password ->
-                vm.updateMeta(p, name, source, username, password)
+            onConfirm = { name, source, username, password, mac ->
+                vm.updateMeta(p, name, source, username, password, mac)
                 manageTarget = null
             }
         )
