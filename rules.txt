@@ -1,0 +1,139 @@
+rules_version = '2';
+
+// ============================================================================
+// Kafi IPTV — Firestore security rules (full / production).
+//
+// How to apply:
+//   Firebase Console → Firestore Database → Rules → paste this whole file →
+//   Publish.
+//
+// Trust model:
+//   * The account TIER lives on the server (accounts/{uid}). Clients can read
+//     their own tier and bootstrap their own doc only as GUEST/PENDING; they can
+//     NEVER promote themselves. Only admins can change the tier.
+//   * Every user's data (playlists, channels, tests) is private to that Firebase
+//     uid. Anonymous (guest) users get a real Firebase uid too, so the same
+//     owner rules apply to them.
+//   * Admins are identified server-side by email allowlist OR custom claim.
+//     The admin web panel's UI list is cosmetic — this file is the real gate.
+// ============================================================================
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ------------------------------------------------------------------ helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // True when the caller is signed in as this exact Firebase uid.
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // Admin emails — keep this list in sync with ADMIN_EMAILS in the admin
+    // panel's firebase-config.js. Add every admin's sign-in email here.
+    function isAdminEmail() {
+      return isSignedIn()
+        && request.auth.token.email in [
+          "me@kafi.dev.bd"
+        ];
+    }
+
+    function isAdminClaim() {
+      return isSignedIn() && request.auth.token.admin == true;
+    }
+
+    function isAdmin() {
+      return isAdminEmail() || isAdminClaim();
+    }
+
+    // ----------------------------------------------------------------- accounts
+    // accounts/{uid}: tier + basic account metadata (email, name, timestamps).
+    match /accounts/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+
+      // First sign-in: the user may create ONLY their own doc, and ONLY into a
+      // low tier (GUEST for anonymous, PENDING for email accounts). Data shape
+      // is validated so nothing unexpected lands in the doc. Admins may create
+      // any doc with any tier.
+      allow create: if isAdmin() || (
+        isOwner(uid)
+        && request.resource.data.tier in ['GUEST', 'PENDING']
+        && request.resource.data.keys().hasOnly(['tier', 'email', 'name', 'createdAt', 'updatedAt'])
+        && (!request.resource.data.keys().hasAny(['email'])
+            || request.resource.data.email is string
+            || request.resource.data.email == null)
+        && (!request.resource.data.keys().hasAny(['name'])
+            || request.resource.data.name == null
+            || (request.resource.data.name is string
+                && request.resource.data.name.size() <= 60))
+      );
+
+      // Profile edits: the owner may update email / name / updatedAt, but the
+      // tier must stay identical to what is stored on the server (no
+      // self-promotion). Admins can set any tier — that is the panel's
+      // approve / suspend action.
+      allow update: if isAdmin() || (
+        isOwner(uid)
+        && request.resource.data.tier == resource.data.tier
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['email', 'name', 'updatedAt'])
+      );
+
+      // Only admins may delete an account document.
+      allow delete: if isAdmin();
+    }
+
+    // ---------------------------------------------------------- per-user data
+    // users/{uid}/... is private to its owner. Admins may READ it in the
+    // panel's per-user details view, and may edit/delete cloud playlist
+    // backups; the parent doc and test history stay owner-only for writes.
+    match /users/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+      allow write: if isOwner(uid);
+
+      // Playlist credentials (name, type, source, username, password, MAC).
+      // The owner's app writes these; admins may also edit or delete a cloud
+      // backup entry from the web panel.
+      match /playlists/{playlistId} {
+        allow read: if isOwner(uid) || isAdmin();
+        allow write: if isOwner(uid) || isAdmin();
+
+        // Legacy channel docs under a playlist. The app no longer writes them
+        // (channels stay on the device) but still cleans them up, and admins
+        // can remove leftovers when deleting a playlist.
+        match /channels/{channelId} {
+          allow read: if isOwner(uid) || isAdmin();
+          allow write: if isOwner(uid) || isAdmin();
+        }
+      }
+
+      // Test history (tester results, timestamps, response lines).
+      match /tests/{testId} {
+        allow read: if isOwner(uid) || isAdmin();
+        allow write: if isOwner(uid);
+      }
+    }
+
+    // --------------------------------------------------------- shared library
+    // channels/{channelId}: the shared channel library managed in the admin
+    // panel. Any signed-in user (including anonymous guests) may read it so the
+    // Android app can list channels; only admins may write.
+    match /channels/{channelId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
+    // meta/{docId}: small config docs (e.g. meta/categories).
+    match /meta/{docId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
+    // ---------------------------------------------------------------- default
+    // Deny everything not explicitly allowed above.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
