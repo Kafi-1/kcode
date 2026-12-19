@@ -3,6 +3,7 @@ package com.kafi.iptv.data.account
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.kafi.iptv.data.model.AccountTier
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -71,27 +72,46 @@ class FirestoreAccountProvider : AccountProvider {
         if (uid.isNullOrBlank()) {
             return Result.failure(IllegalStateException("Sign in with an email account to request verification."))
         }
+        val field = if (finder) "finderRequestedAt" else "testerRequestedAt"
         return runCatching {
             val ref = FirebaseFirestore.getInstance().collection(COLLECTION).document(uid)
             if (!ref.get().await().exists()) {
-                ref.set(
-                    mapOf(
-                        "tier" to if (user.isAnonymous) AccountTier.GUEST.name else AccountTier.PENDING.name,
-                        "email" to user.email,
-                        "name" to user.displayName,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+                // A concurrent ensureAccount() may create the same doc between
+                // our get() and set(); the loser hits a rule error, which is
+                // harmless because the update below is what matters.
+                runCatching {
+                    ref.set(
+                        mapOf(
+                            "tier" to if (user.isAnonymous) AccountTier.GUEST.name else AccountTier.PENDING.name,
+                            "email" to user.email,
+                            "name" to user.displayName,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
             }
-            val field = if (finder) "finderRequestedAt" else "testerRequestedAt"
             ref.update(
                 mapOf(
                     field to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
-            if (finder) _finderRequested.value = true else _testerRequested.value = true
+            if (finder) {
+                _finderRequested.value = true
+            } else {
+                _testerRequested.value = true
+            }
+        }.recoverCatching { err ->
+            throw IllegalStateException(
+                when ((err as? FirebaseFirestoreException)?.code) {
+                    FirebaseFirestoreException.Code.PERMISSION_DENIED ->
+                        "Request blocked by Firestore rules. Publish the latest rules and try again."
+                    FirebaseFirestoreException.Code.NOT_FOUND ->
+                        "Account profile missing. Sign out, sign in again, then retry."
+                    else -> err.message ?: "Request failed. Check your connection and try again."
+                }
+            )
         }
     }
 
@@ -107,15 +127,21 @@ class FirestoreAccountProvider : AccountProvider {
             val ref = FirebaseFirestore.getInstance().collection(COLLECTION).document(uid)
             val snap = ref.get().await()
             if (!snap.exists()) {
-                ref.set(
-                    mapOf(
-                        "tier" to if (anonymous) AccountTier.GUEST.name else AccountTier.PENDING.name,
-                        "email" to email,
-                        "name" to name,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+                runCatching {
+                    ref.set(
+                        mapOf(
+                            "tier" to if (anonymous) AccountTier.GUEST.name else AccountTier.PENDING.name,
+                            "email" to email,
+                            "name" to name,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }.onFailure {
+                    // A concurrent requestAccess() may have created the doc;
+                    // only surface the error if it truly still does not exist.
+                    if (!ref.get().await().exists()) throw it
+                }
             } else {
                 val patch = mutableMapOf<String, Any>()
                 // Keep the stored profile in sync with the Firebase user, but

@@ -84,18 +84,27 @@ jobs:
       # their signed URLs expire within minutes. A release asset is a plain
       # public URL that curl/IDM can fetch and resume without auth.
       - name: Publish to rolling release
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: apk-latest
           name: Kafi IPTV (latest debug APK)
           body: |
-            Auto-built from `${{ github.sha }}`.
+            Auto-built from `${{ github.sha }}` ([run](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }})).
+
+            Included in this build:
+            - Hardened Firestore rules (no wildcard admin rule; owners can only request verification, grants stay admin-only)
+            - Verification requests auto-create the account doc and are race-safe; admin panel reloads requests live
+            - Cloud backup/restore gated to APPROVED accounts; restore dedupes and reports partial failures
+            - MAC Portal add/append validation + cleanup on failure
+            - Player error recovery (previous/next/retry) and stream MIME detection
+            - Admin panel: login gate fix, Pending Requests view with approve/dismiss, App control save fix
 
             Direct download (no login needed, resumable):
             https://github.com/${{ github.repository }}/releases/download/apk-latest/kafi-iptv-debug.apk
           files: release-asset/kafi-iptv-debug.apk
           fail_on_unmatched_files: true
+          overwrite_files: true
 
       - name: Upload lint report
         if: always()
