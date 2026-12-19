@@ -1,21 +1,21 @@
 rules_version = '2';
 
 // ============================================================================
-// Kafi IPTV — Firestore security rules (full / production).
+// Kafi IPTV — Firestore security rules (full / production / monster admin).
 //
 // How to apply:
 //   Firebase Console → Firestore Database → Rules → paste this whole file →
 //   Publish.
 //
 // Trust model:
-//   * The account TIER lives on the server (accounts/{uid}). Clients can read
-//     their own tier and bootstrap their own doc only as GUEST/PENDING; they can
-//     NEVER promote themselves. Only admins can change the tier.
-//   * Every user's data (playlists, channels, tests) is private to that Firebase
-//     uid. Anonymous (guest) users get a real Firebase uid too, so the same
-//     owner rules apply to them.
-//   * Admins are identified server-side by email allowlist OR custom claim.
-//     The admin web panel's UI list is cosmetic — this file is the real gate.
+//   * Admin = allow-listed email OR custom claim (admin == true / role == admin).
+//     Admins have FULL POWER over every document in the database (read, create,
+//     update, delete), enforced by the wildcard rule near the bottom.
+//   * Regular users (including anonymous guests) can only touch their own data.
+//     They can bootstrap their own account doc as GUEST/PENDING, request
+//     verification via timestamps, and read/write their own playlists/tests.
+//   * They can NEVER change their own tier or verification grants — those are
+//     admin-only actions.
 // ============================================================================
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -39,12 +39,23 @@ service cloud.firestore {
         ];
     }
 
+    // Custom-claim admins (set via Admin SDK): admin == true or role == 'admin'.
     function isAdminClaim() {
-      return isSignedIn() && request.auth.token.admin == true;
+      return isSignedIn()
+        && (request.auth.token.admin == true || request.auth.token.role == 'admin');
     }
 
     function isAdmin() {
       return isAdminEmail() || isAdminClaim();
+    }
+
+    // ------------------------------------------------------ MONSTER ADMIN MODE
+    // The admin gets unrestricted read/write on EVERY document and subcollection
+    // in the database — accounts, playlists, tests, channels, meta, anything.
+    // For everyone else this rule grants nothing; the per-collection rules below
+    // (and the default deny) still control their access.
+    match /{document=**} {
+      allow read, write: if isAdmin();
     }
 
     // ----------------------------------------------------------------- accounts
@@ -53,9 +64,8 @@ service cloud.firestore {
       allow read: if isOwner(uid) || isAdmin();
 
       // First sign-in: the user may create ONLY their own doc, and ONLY into a
-      // low tier (GUEST for anonymous, PENDING for email accounts). Data shape
-      // is validated so nothing unexpected lands in the doc. Admins may create
-      // any doc with any tier.
+      // low tier (GUEST for anonymous, PENDING for email accounts). Admins may
+      // create any doc with any tier.
       allow create: if isAdmin() || (
         isOwner(uid)
         && request.resource.data.tier in ['GUEST', 'PENDING']
@@ -69,13 +79,11 @@ service cloud.firestore {
                 && request.resource.data.name.size() <= 60))
       );
 
-      // Profile edits: the owner may update email / name / updatedAt, but the
-      // tier must stay identical to what is stored on the server (no
-      // self-promotion). Admins can set any tier — that is the panel's
-      // approve / suspend action.
-      // The owner may only touch profile fields and the verification-request
-      // timestamps. hasOnly() guarantees tier / testerAccess / finderAccess can
-      // never change here, so all grants stay admin-only.
+      // Profile edits: the owner may update email / name / updatedAt and add the
+      // verification-request timestamps, but the tier must stay identical to
+      // what is stored on the server (no self-promotion). hasOnly() guarantees
+      // tier / testerAccess / finderAccess can never change here, so all grants
+      // stay admin-only. Admins can set any field.
       allow update: if isAdmin() || (
         isOwner(uid)
         && request.resource.data.tier == resource.data.tier
@@ -91,23 +99,19 @@ service cloud.firestore {
     }
 
     // ---------------------------------------------------------- per-user data
-    // users/{uid}/... is private to its owner. Admins may READ it in the
-    // panel's per-user details view, and may edit/delete cloud playlist
-    // backups; the parent doc and test history stay owner-only for writes.
+    // users/{uid}/... is private to its owner. Admins can read/write/delete
+    // everything here via the monster wildcard rule above; explicit rules keep
+    // owner access working and the parent doc / tests owner-write-only otherwise.
     match /users/{uid} {
       allow read: if isOwner(uid) || isAdmin();
-      allow write: if isOwner(uid);
+      allow write: if isOwner(uid) || isAdmin();
 
       // Playlist credentials (name, type, source, username, password, MAC).
-      // The owner's app writes these; admins may also edit or delete a cloud
-      // backup entry from the web panel.
       match /playlists/{playlistId} {
         allow read: if isOwner(uid) || isAdmin();
         allow write: if isOwner(uid) || isAdmin();
 
-        // Legacy channel docs under a playlist. The app no longer writes them
-        // (channels stay on the device) but still cleans them up, and admins
-        // can remove leftovers when deleting a playlist.
+        // Legacy channel docs under a playlist.
         match /channels/{channelId} {
           allow read: if isOwner(uid) || isAdmin();
           allow write: if isOwner(uid) || isAdmin();
@@ -117,32 +121,29 @@ service cloud.firestore {
       // Test history (tester results, timestamps, response lines).
       match /tests/{testId} {
         allow read: if isOwner(uid) || isAdmin();
-        allow write: if isOwner(uid);
+        allow write: if isOwner(uid) || isAdmin();
       }
     }
 
     // --------------------------------------------------------- shared library
-    // channels/{channelId}: the shared channel library managed in the admin
-    // panel. Any signed-in user (including anonymous guests) may read it so the
-    // Android app can list channels; only admins may write.
+    // channels/{channelId}: shared channel library. Any signed-in user may read
+    // it; only admins may write.
     match /channels/{channelId} {
       allow read: if isSignedIn();
       allow write: if isAdmin();
     }
 
-    // meta/{docId}: small config docs (e.g. meta/categories).
+    // meta/{docId}: small config docs (e.g. meta/categories, meta/app_config).
     // meta/app_config drives the remote force-update freeze, so it must be
-    // readable before sign-in (a signed-out user could otherwise bypass it).
-    // It contains no secrets. All other meta docs stay signed-in only.
+    // readable before sign-in. It contains no secrets. All other meta docs stay
+    // signed-in only; only admins may write.
     match /meta/{docId} {
       allow read: if docId == 'app_config' || isSignedIn();
       allow write: if isAdmin();
     }
 
-    // ---------------------------------------------------------------- default
-    // Deny everything not explicitly allowed above.
-    match /{document=**} {
-      allow read, write: if false;
-    }
+    // Anything not explicitly allowed above is denied by Firestore's default
+    // deny — no extra rule needed. Admins are already allowed everywhere by the
+    // monster wildcard rule at the top.
   }
 }

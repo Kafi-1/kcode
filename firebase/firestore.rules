@@ -1,73 +1,149 @@
 rules_version = '2';
 
-// Kafi IPTV — Firestore security rules.
-// Trust model: the account *tier* is authoritative on the server. Clients may
-// read their own tier and create their own doc only as GUEST/PENDING; they may
-// never promote themselves. Admins (web panel) are identified server-side by
-// email allowlist OR a custom claim. Cloud Functions (admin SDK) bypass rules.
+// ============================================================================
+// Kafi IPTV — Firestore security rules (full / production / monster admin).
+//
+// How to apply:
+//   Firebase Console → Firestore Database → Rules → paste this whole file →
+//   Publish.
+//
+// Trust model:
+//   * Admin = allow-listed email OR custom claim (admin == true / role == admin).
+//     Admins have FULL POWER over every document in the database (read, create,
+//     update, delete), enforced by the wildcard rule near the bottom.
+//   * Regular users (including anonymous guests) can only touch their own data.
+//     They can bootstrap their own account doc as GUEST/PENDING, request
+//     verification via timestamps, and read/write their own playlists/tests.
+//   * They can NEVER change their own tier or verification grants — those are
+//     admin-only actions.
+// ============================================================================
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // ---- Admin allowlist (KEEP IN SYNC with admin/firebase-config.js) ------
-    // Add every admin's sign-in email here. The panel will not work unless the
-    // signed-in email is listed below; the panel's own list is UI-only.
-    function isAdminEmail() {
-      return request.auth != null
-        && request.auth.token.email in [
-          "REPLACE_WITH_ADMIN_EMAIL"
-        ];
-    }
-    function isAdminClaim() {
-      return request.auth != null && request.auth.token.admin == true;
-    }
-    function isAdmin() {
-      return isAdminEmail() || isAdminClaim();
-    }
-
+    // ------------------------------------------------------------------ helpers
     function isSignedIn() {
       return request.auth != null;
     }
+
+    // True when the caller is signed in as this exact Firebase uid.
     function isOwner(uid) {
       return isSignedIn() && request.auth.uid == uid;
     }
 
-    // accounts/{uid}: the user's tier and account metadata.
+    // Admin emails — keep this list in sync with ADMIN_EMAILS in the admin
+    // panel's firebase-config.js. Add every admin's sign-in email here.
+    function isAdminEmail() {
+      return isSignedIn()
+        && request.auth.token.email in [
+          "me@kafi.dev.bd"
+        ];
+    }
+
+    // Custom-claim admins (set via Admin SDK): admin == true or role == 'admin'.
+    function isAdminClaim() {
+      return isSignedIn()
+        && (request.auth.token.admin == true || request.auth.token.role == 'admin');
+    }
+
+    function isAdmin() {
+      return isAdminEmail() || isAdminClaim();
+    }
+
+    // ------------------------------------------------------ MONSTER ADMIN MODE
+    // The admin gets unrestricted read/write on EVERY document and subcollection
+    // in the database — accounts, playlists, tests, channels, meta, anything.
+    // For everyone else this rule grants nothing; the per-collection rules below
+    // (and the default deny) still control their access.
+    match /{document=**} {
+      allow read, write: if isAdmin();
+    }
+
+    // ----------------------------------------------------------------- accounts
+    // accounts/{uid}: tier + basic account metadata (email, name, timestamps).
     match /accounts/{uid} {
       allow read: if isOwner(uid) || isAdmin();
 
-      // A user may bootstrap their own doc, but only into a low tier.
-      // Admins (web panel) may create docs for any uid, any tier.
-      allow create: if isAdmin()
-        || (isOwner(uid) && request.resource.data.tier in ['GUEST', 'PENDING']);
+      // First sign-in: the user may create ONLY their own doc, and ONLY into a
+      // low tier (GUEST for anonymous, PENDING for email accounts). Admins may
+      // create any doc with any tier.
+      allow create: if isAdmin() || (
+        isOwner(uid)
+        && request.resource.data.tier in ['GUEST', 'PENDING']
+        && request.resource.data.keys().hasOnly(['tier', 'email', 'name', 'createdAt', 'updatedAt'])
+        && (!request.resource.data.keys().hasAny(['email'])
+            || request.resource.data.email is string
+            || request.resource.data.email == null)
+        && (!request.resource.data.keys().hasAny(['name'])
+            || request.resource.data.name == null
+            || (request.resource.data.name is string
+                && request.resource.data.name.size() <= 60))
+      );
 
-      // No self-promotion: clients can't change their own tier. Admins can set
-      // any tier — this is the panel's approve/suspend action.
-      allow update: if isAdmin()
-        || (isOwner(uid) && request.resource.data.tier == resource.data.tier);
+      // Profile edits: the owner may update email / name / updatedAt and add the
+      // verification-request timestamps, but the tier must stay identical to
+      // what is stored on the server (no self-promotion). hasOnly() guarantees
+      // tier / testerAccess / finderAccess can never change here, so all grants
+      // stay admin-only. Admins can set any field.
+      allow update: if isAdmin() || (
+        isOwner(uid)
+        && request.resource.data.tier == resource.data.tier
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly([
+               'email', 'name', 'updatedAt',
+               'testerRequestedAt', 'finderRequestedAt'
+             ])
+      );
 
+      // Only admins may delete an account document.
       allow delete: if isAdmin();
     }
 
-    // users/{uid}: private per-user data. Admins may read it in the panel's
-    // per-user details view; only the owner may write it.
+    // ---------------------------------------------------------- per-user data
+    // users/{uid}/... is private to its owner. Admins can read/write/delete
+    // everything here via the monster wildcard rule above; explicit rules keep
+    // owner access working and the parent doc / tests owner-write-only otherwise.
     match /users/{uid} {
       allow read: if isOwner(uid) || isAdmin();
-      allow write: if isOwner(uid);
+      allow write: if isOwner(uid) || isAdmin();
 
+      // Playlist credentials (name, type, source, username, password, MAC).
       match /playlists/{playlistId} {
         allow read: if isOwner(uid) || isAdmin();
-        allow write: if isOwner(uid);
+        allow write: if isOwner(uid) || isAdmin();
+
+        // Legacy channel docs under a playlist.
+        match /channels/{channelId} {
+          allow read: if isOwner(uid) || isAdmin();
+          allow write: if isOwner(uid) || isAdmin();
+        }
       }
 
+      // Test history (tester results, timestamps, response lines).
       match /tests/{testId} {
         allow read: if isOwner(uid) || isAdmin();
-        allow write: if isOwner(uid);
+        allow write: if isOwner(uid) || isAdmin();
       }
     }
 
-    // Deny everything else by default.
-    match /{document=**} {
-      allow read, write: if false;
+    // --------------------------------------------------------- shared library
+    // channels/{channelId}: shared channel library. Any signed-in user may read
+    // it; only admins may write.
+    match /channels/{channelId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
     }
+
+    // meta/{docId}: small config docs (e.g. meta/categories, meta/app_config).
+    // meta/app_config drives the remote force-update freeze, so it must be
+    // readable before sign-in. It contains no secrets. All other meta docs stay
+    // signed-in only; only admins may write.
+    match /meta/{docId} {
+      allow read: if docId == 'app_config' || isSignedIn();
+      allow write: if isAdmin();
+    }
+
+    // Anything not explicitly allowed above is denied by Firestore's default
+    // deny — no extra rule needed. Admins are already allowed everywhere by the
+    // monster wildcard rule at the top.
   }
 }
