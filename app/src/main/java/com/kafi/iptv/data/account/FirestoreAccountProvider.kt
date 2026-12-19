@@ -1,9 +1,11 @@
 package com.kafi.iptv.data.account
 
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.ListenerRegistration
 import com.kafi.iptv.data.model.AccountTier
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -35,6 +37,41 @@ class FirestoreAccountProvider : AccountProvider {
     private val _lastError = MutableStateFlow<String?>(null)
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
+    private var registration: ListenerRegistration? = null
+
+    private fun applySnapshot(snap: DocumentSnapshot) {
+        _tier.value = AccountTier.fromName(snap.getString("tier"))
+        _testerAccess.value = snap.getBoolean("testerAccess") == true
+        _finderAccess.value = snap.getBoolean("finderAccess") == true
+        _testerRequested.value = snap.getTimestamp("testerRequestedAt") != null
+        _finderRequested.value = snap.getTimestamp("finderRequestedAt") != null
+    }
+
+    /**
+     * Real-time listener on the signed-in user's account doc. Admin approvals
+     * (tier change, testerAccess/finderAccess grants) land in the UI as soon as
+     * Firestore pushes them — the user does not need to leave and re-enter the
+     * gated screen.
+     */
+    fun startObserving() {
+        val uid = runCatching { FirebaseAuth.getInstance().currentUser?.uid }.getOrNull()
+        stopObserving()
+        if (uid.isNullOrBlank()) return
+        registration = runCatching {
+            FirebaseFirestore.getInstance()
+                .collection(COLLECTION)
+                .document(uid)
+                .addSnapshotListener { snap, err ->
+                    if (err == null && snap != null && snap.exists()) applySnapshot(snap)
+                }
+        }.getOrNull()
+    }
+
+    fun stopObserving() {
+        registration?.remove()
+        registration = null
+    }
+
     override suspend fun refresh() {
         val uid = runCatching { FirebaseAuth.getInstance().currentUser?.uid }.getOrNull()
         if (uid.isNullOrBlank()) {
@@ -51,11 +88,7 @@ class FirestoreAccountProvider : AccountProvider {
                 .document(uid)
                 .get()
                 .await()
-            _tier.value = AccountTier.fromName(snap.getString("tier"))
-            _testerAccess.value = snap.getBoolean("testerAccess") == true
-            _finderAccess.value = snap.getBoolean("finderAccess") == true
-            _testerRequested.value = snap.getTimestamp("testerRequestedAt") != null
-            _finderRequested.value = snap.getTimestamp("finderRequestedAt") != null
+            if (snap.exists()) applySnapshot(snap)
         }
     }
 

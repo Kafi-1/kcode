@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
@@ -68,6 +69,18 @@ fun KafiAppRoot() {
     // so a freeze/force-update takes effect without a cold start.
     LifecycleResumeEffect(Unit) {
         scope.launch { container.remoteConfigRepository.refresh() }
+        onPauseOrDispose { }
+    }
+
+    // Live account listener: admin grants (testerAccess/finderAccess, tier
+    // approvals) propagate while the user stays on the screen, and a resume
+    // refresh covers foreground switches.
+    DisposableEffect(authUser?.uid) {
+        container.accountProvider.startObserving()
+        onDispose { container.accountProvider.stopObserving() }
+    }
+    LifecycleResumeEffect(authUser?.uid) {
+        scope.launch { container.accountProvider.refresh() }
         onPauseOrDispose { }
     }
 
