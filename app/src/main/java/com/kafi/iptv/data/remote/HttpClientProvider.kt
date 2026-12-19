@@ -28,13 +28,18 @@ object HttpClientProvider {
             .build()
     }
 
+    data class TextResponse(val body: String, val headers: okhttp3.Headers)
+
     suspend fun getString(url: String, headers: Map<String, String> = emptyMap()): String =
+        get(url, headers).body
+
+    suspend fun get(url: String, headers: Map<String, String> = emptyMap()): TextResponse =
         withContext(Dispatchers.IO) {
             val builder = Request.Builder().url(url)
             headers.forEach { (k, v) -> builder.addHeader(k, v) }
             client.newCall(builder.build()).execute().use { response ->
                 if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
-                response.body?.string().orEmpty()
+                TextResponse(response.body?.string().orEmpty(), response.headers)
             }
         }
 

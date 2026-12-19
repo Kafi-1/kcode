@@ -69,16 +69,16 @@ enum class TesterKind(
     val direct: Boolean = false,
     val finder: Boolean = false
 ) {
-    XTREAM("XTREAM", "Xtream Codes Tester", "Server + login → account & channels", Icons.Filled.Cloud),
-    MAC("MAC", "MAC Portal Tester", "Portal URL + MAC handshake", Icons.Filled.Router),
+    XTREAM("XTREAM", "Xtream Codes Tester", "Login → account info, channels, VOD & series", Icons.Filled.Cloud),
+    MAC("MAC", "MAC Portal Tester", "Portal URL + MAC login → account & media", Icons.Filled.Router),
     PORT("PORT", "Server Port Tester", "Scan common IPTV server ports", Icons.Filled.SettingsEthernet),
     FINDER("FINDER", "Stream Finder", "Capture video streams from a web page", Icons.Filled.TravelExplore, finder = true),
-    M3U("M3U", "M3U / M3U8 Tester", "Fetch and parse a playlist URL", Icons.AutoMirrored.Filled.PlaylistPlay),
-    HLS("HLS", "HLS Stream Tester", "Validate an .m3u8 stream", Icons.Filled.PlayCircle),
-    TS("TS", "MPEG-TS Tester", "Validate a .ts live stream", Icons.Filled.Movie),
-    MP4("MP4", "MP4 Stream Tester", "Validate a direct video URL", Icons.Filled.Videocam),
-    MP3("MP3", "MP3 Stream Tester", "Validate a direct .mp3 audio URL", Icons.Filled.MusicNote),
-    URL("URL", "Direct Stream URL Tester", "Play & diagnose any stream", Icons.Filled.Link, direct = true),
+    M3U("M3U", "M3U / M3U8 Tester", "Play an M3U / M3U8 URL directly", Icons.AutoMirrored.Filled.PlaylistPlay),
+    HLS("HLS", "HLS Stream Tester", "Play an .m3u8 stream directly", Icons.Filled.PlayCircle),
+    TS("TS", "MPEG-TS Tester", "Play a .ts live stream directly", Icons.Filled.Movie),
+    MP4("MP4", "MP4 Stream Tester", "Play an MP4 video URL directly", Icons.Filled.Videocam),
+    MP3("MP3", "MP3 Stream Tester", "Play an MP3 audio URL directly", Icons.Filled.MusicNote),
+    URL("URL", "Direct Stream URL Tester", "Play any stream URL directly", Icons.Filled.Link, direct = true),
     LOGIN("LOGIN", "Login & Account Tester", "Auth state and account tier", Icons.Filled.AccountCircle),
     PLAYLIST("PLAYLIST", "Playlist Connection Tester", "Test a saved playlist", Icons.Filled.Storage)
 }

@@ -36,6 +36,9 @@ object XtreamClient {
         urlFor = { base, id, ext -> "$base/movie/$username/$password/$id.${ext ?: "mp4"}" }
     )
 
+    /** Series catalog: total series count plus expanded episode channels. */
+    data class SeriesContent(val seriesCount: Int, val episodes: List<ParsedChannel>)
+
     /**
      * Fetches series, expanding up to [maxSeries] series into episode channels
      * (each episode needs a per-series API call). Bounded to avoid hammering the
@@ -46,7 +49,14 @@ object XtreamClient {
         username: String,
         password: String,
         maxSeries: Int = 40
-    ): List<ParsedChannel> = withContext(Dispatchers.IO) {
+    ): List<ParsedChannel> = fetchSeriesContent(serverUrl, username, password, maxSeries).episodes
+
+    suspend fun fetchSeriesContent(
+        serverUrl: String,
+        username: String,
+        password: String,
+        maxSeries: Int = 40
+    ): SeriesContent = withContext(Dispatchers.IO) {
         runCatching {
             val base = normalizeServer(serverUrl)
             val api = apiBase(base, username, password)
@@ -56,7 +66,7 @@ object XtreamClient {
 
             val seriesJson = runCatching {
                 HttpClientProvider.getString("$api&action=get_series")
-            }.getOrNull() ?: return@runCatching emptyList()
+            }.getOrNull() ?: return@runCatching SeriesContent(0, emptyList())
             val series = JSONArray(seriesJson)
 
             val out = ArrayList<ParsedChannel>()
@@ -96,8 +106,8 @@ object XtreamClient {
                     }
                 }
             }
-            out
-        }.getOrDefault(emptyList())
+            SeriesContent(series.length(), out)
+        }.getOrDefault(SeriesContent(0, emptyList()))
     }
 
     /** Account info from the base `player_api.php` call (no `action`). */

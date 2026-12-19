@@ -42,7 +42,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,26 +62,18 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
 import com.kafi.iptv.R
-import com.kafi.iptv.data.model.TestReport
-import com.kafi.iptv.data.remote.NetworkDiagnostics
-import com.kafi.iptv.di.appContainer
 import com.kafi.iptv.player.PlayerController
 import com.kafi.iptv.player.StreamKind
 import com.kafi.iptv.ui.player.PlayerOverlay
-import kotlinx.coroutines.launch
 
 @OptIn(UnstableApi::class)
 @androidx.compose.material3.ExperimentalMaterial3Api
 @Composable
 fun DirectUrlTesterScreen(onBack: () -> Unit, initialUrl: String = "") {
     val context = LocalContext.current
-    val container = context.appContainer()
-    val scope = rememberCoroutineScope()
     val view = LocalView.current
 
     var url by remember { mutableStateOf(initialUrl) }
-    var report by remember { mutableStateOf<TestReport?>(null) }
-    var diagnosing by remember { mutableStateOf(false) }
     var playing by remember { mutableStateOf(false) }
     var buffering by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
@@ -141,17 +132,6 @@ fun DirectUrlTesterScreen(onBack: () -> Unit, initialUrl: String = "") {
         if (fullscreen) wc?.hide(WindowInsetsCompat.Type.systemBars())
         else wc?.show(WindowInsetsCompat.Type.systemBars())
         onDispose { wc?.show(WindowInsetsCompat.Type.systemBars()) }
-    }
-
-    fun diagnose() {
-        if (diagnosing || url.isBlank()) return
-        diagnosing = true
-        scope.launch {
-            val r = NetworkDiagnostics.testDirectUrl(url.trim())
-            report = r
-            container.testHistoryStore.add(r)
-            diagnosing = false
-        }
     }
 
     fun play() {
@@ -290,28 +270,15 @@ fun DirectUrlTesterScreen(onBack: () -> Unit, initialUrl: String = "") {
                 )
             )
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = { play() },
-                    enabled = url.isNotBlank(),
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
-                ) {
-                    Icon(Icons.Filled.PlayArrow, null, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.size(6.dp))
-                    Text(stringResource(R.string.play))
-                }
-                OutlinedButton(
-                    onClick = { diagnose() },
-                    enabled = !diagnosing && url.isNotBlank(),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    if (diagnosing) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), color = MaterialTheme.colorScheme.primary, strokeWidth = 2.dp)
-                    } else {
-                        Text(stringResource(R.string.check_status))
-                    }
-                }
+            Button(
+                onClick = { play() },
+                enabled = url.isNotBlank(),
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+            ) {
+                Icon(Icons.Filled.PlayArrow, null, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.size(6.dp))
+                Text(stringResource(R.string.play))
             }
 
             errorText?.let { err ->
@@ -382,7 +349,6 @@ fun DirectUrlTesterScreen(onBack: () -> Unit, initialUrl: String = "") {
                 }
             }
 
-            report?.let { ReportCard(it) }
             Spacer(Modifier.height(24.dp))
         }
     }

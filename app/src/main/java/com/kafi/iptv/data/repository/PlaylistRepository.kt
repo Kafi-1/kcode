@@ -188,7 +188,8 @@ class PlaylistRepository(
         autoUpdateMode: AutoUpdateMode = AutoUpdateMode.MANUAL,
         onProgress: ((Int) -> Unit)? = null
     ): Long = withContext(Dispatchers.IO) {
-        val parsed = MacPortalClient.fetchChannels(portal, mac)
+        val normalizedMac = MacPortalClient.normalizeMac(mac)
+        val parsed = MacPortalClient.fetchChannels(portal, normalizedMac)
         val id = playlistDao.insert(
             PlaylistEntity(
                 name = name,
@@ -197,7 +198,7 @@ class PlaylistRepository(
                 autoUpdateMode = autoUpdateMode
             )
         )
-        vault.put(macKey(id), mac.trim())
+        vault.put(macKey(id), normalizedMac)
         replaceChannels(id, parsed, onProgress)
         id
     }
@@ -269,8 +270,9 @@ class PlaylistRepository(
     /** Reads a MAC portal and appends its channels to [playlistId]. MAC stays in the vault. */
     suspend fun appendFromMacPortal(playlistId: Long, portal: String, mac: String): Int =
         withContext(Dispatchers.IO) {
-            val parsed = MacPortalClient.fetchChannels(portal.trim(), mac.trim())
-            vault.put(macKey(playlistId), mac.trim())
+            val normalizedMac = MacPortalClient.normalizeMac(mac)
+            val parsed = MacPortalClient.fetchChannels(portal.trim(), normalizedMac)
+            vault.put(macKey(playlistId), normalizedMac)
             appendChannels(playlistId, parsed)
         }
 
@@ -486,7 +488,7 @@ class PlaylistRepository(
             playlist.copy(name = name, source = source, username = username, password = null)
         )
         if (!password.isNullOrEmpty()) vault.put(passwordKey(playlist.id), password)
-        if (!mac.isNullOrEmpty()) vault.put(macKey(playlist.id), mac.trim())
+        if (!mac.isNullOrEmpty()) vault.put(macKey(playlist.id), MacPortalClient.normalizeMac(mac))
     }
 
     /** Moves any legacy plaintext passwords into the vault (one-time). */
