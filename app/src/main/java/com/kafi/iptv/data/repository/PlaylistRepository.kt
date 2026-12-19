@@ -188,18 +188,31 @@ class PlaylistRepository(
         autoUpdateMode: AutoUpdateMode = AutoUpdateMode.MANUAL,
         onProgress: ((Int) -> Unit)? = null
     ): Long = withContext(Dispatchers.IO) {
+        val cleanPortal = portal.trim()
+        if (cleanPortal.isBlank()) error("Enter the MAC portal URL")
         val normalizedMac = MacPortalClient.normalizeMac(mac)
-        val parsed = MacPortalClient.fetchChannels(portal, normalizedMac)
+        if (!MAC_PATTERN.matches(normalizedMac)) {
+            error("Enter a valid MAC address (e.g. 00:1A:79:AA:BB:CC)")
+        }
+        val parsed = MacPortalClient.fetchChannels(cleanPortal, normalizedMac)
         val id = playlistDao.insert(
             PlaylistEntity(
                 name = name,
                 type = PlaylistType.MAC_PORTAL,
-                source = portal.trim(),
+                source = cleanPortal,
                 autoUpdateMode = autoUpdateMode
             )
         )
-        vault.put(macKey(id), normalizedMac)
-        replaceChannels(id, parsed, onProgress)
+        try {
+            vault.put(macKey(id), normalizedMac)
+            replaceChannels(id, parsed, onProgress)
+        } catch (t: Throwable) {
+            // Never leave a half-created empty playlist behind if insertion fails.
+            runCatching { channelDao.deleteForPlaylist(id) }
+            runCatching { playlistDao.deleteById(id) }
+            vault.remove(macKey(id))
+            throw t
+        }
         id
     }
 
@@ -270,10 +283,16 @@ class PlaylistRepository(
     /** Reads a MAC portal and appends its channels to [playlistId]. MAC stays in the vault. */
     suspend fun appendFromMacPortal(playlistId: Long, portal: String, mac: String): Int =
         withContext(Dispatchers.IO) {
+            val cleanPortal = portal.trim()
+            if (cleanPortal.isBlank()) error("Enter the MAC portal URL")
             val normalizedMac = MacPortalClient.normalizeMac(mac)
-            val parsed = MacPortalClient.fetchChannels(portal.trim(), normalizedMac)
+            if (!MAC_PATTERN.matches(normalizedMac)) {
+                error("Enter a valid MAC address (e.g. 00:1A:79:AA:BB:CC)")
+            }
+            val parsed = MacPortalClient.fetchChannels(cleanPortal, normalizedMac)
+            val added = appendChannels(playlistId, parsed)
             vault.put(macKey(playlistId), normalizedMac)
-            appendChannels(playlistId, parsed)
+            added
         }
 
     private suspend fun appendChannels(playlistId: Long, parsed: List<ParsedChannel>): Int {
@@ -563,5 +582,9 @@ class PlaylistRepository(
             stableId = StableIds.compute(p.tvgId, p.streamUrl, p.name),
             contentType = contentType
         )
+    }
+
+    private companion object {
+        val MAC_PATTERN = Regex("^([0-9A-F]{2}:){5}[0-9A-F]{2}$")
     }
 }

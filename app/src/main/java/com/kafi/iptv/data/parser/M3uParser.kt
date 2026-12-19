@@ -24,7 +24,8 @@ object M3uParser {
     }
 
     fun parse(content: String, onProgress: ((Int) -> Unit)? = null): List<ParsedChannel> {
-        val result = ArrayList<ParsedChannel>()
+        val text = content.removePrefix("\uFEFF")
+        val result = ArrayList<ParsedChannel>(256)
 
         var pendingName: String? = null
         var attrs: Map<String, String> = emptyMap()
@@ -41,7 +42,7 @@ object M3uParser {
             group = null
         }
 
-        for (rawLine in content.lineSequence()) {
+        for (rawLine in text.lineSequence()) {
             val line = rawLine.trim()
             if (line.isEmpty()) continue
 

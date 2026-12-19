@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.kafi.iptv.data.model.AccountTier
 import com.kafi.iptv.data.remote.AppGate
 import com.kafi.iptv.ui.update.UpdateRequiredScreen
 import kotlinx.coroutines.launch
@@ -59,6 +60,8 @@ fun KafiAppRoot() {
     val authUser by container.authRepository.authState
         .collectAsStateWithLifecycle(initialValue = null)
     val gate by container.remoteConfigRepository.state.collectAsStateWithLifecycle()
+    val accountTier by container.accountProvider.tier
+        .collectAsStateWithLifecycle(initialValue = AccountTier.GUEST)
     val scope = rememberCoroutineScope()
 
     // Re-check the admin's app config whenever the app comes to the foreground,
@@ -83,12 +86,13 @@ fun KafiAppRoot() {
         val backStackEntry by navController.currentBackStackEntryAsState()
         val currentRoute = backStackEntry?.destination?.route
 
-        // Auto-sync the signed-in user's data to Firestore: once on open/sign-in,
-        // then again as soon as playlists, channels or test results change. The
-        // short debounce only coalesces bursts (e.g. a bulk import), so a single
-        // add lands in Firestore almost immediately.
-        LaunchedEffect(settings.autoBackup, authUser?.uid) {
-            if (settings.autoBackup && authUser != null) {
+        // Auto-sync the signed-in APPROVED user's data to Firestore: once on
+        // open/sign-in, then again as soon as playlists, channels or test results
+        // change. The short debounce only coalesces bursts (e.g. a bulk import),
+        // so a single add lands in Firestore almost immediately. Unapproved
+        // tiers stay local-only.
+        LaunchedEffect(settings.autoBackup, authUser?.uid, accountTier) {
+            if (settings.autoBackup && authUser != null && accountTier == AccountTier.APPROVED) {
                 combine(
                     container.playlistRepository.observePlaylists(),
                     container.playlistRepository.observeChannelChanges(),

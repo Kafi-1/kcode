@@ -26,8 +26,16 @@ import kotlinx.coroutines.tasks.await
  * plus small header metadata (epgUrl, channelCount, autoUpdateMode, isActive).
  * Channels are re-fetched from the source after a restore. Legacy per-channel
  * docs from older builds are deleted on sync. The local DB stays the source of
- * truth. Restore is gated on the server-mirrored account tier: only
- * [AccountTier.APPROVED] accounts may pull data back down.
+ * truth.
+ *
+ * SECURITY NOTE: credentials (Xtream password, portal MAC) are stored in plain
+ * text in Firestore under users/{uid}/playlists. Firestore rules restrict reads
+ * to the owner and admins only; treat the Firebase project as a trusted backend
+ * (strong admin accounts, App Check once all clients are registered).
+ *
+ * Tier gating: only [AccountTier.APPROVED] accounts may back up or restore.
+ * Unapproved accounts keep working locally; sync returns a clear error instead
+ * of silently writing.
  */
 class PlaylistSyncRepository(
     private val repo: PlaylistRepository,
@@ -69,6 +77,11 @@ class PlaylistSyncRepository(
      */
     suspend fun backupAll(testHistory: List<TestReport> = emptyList()): Result<Int> = runCatching {
         val uid = requireUid()
+        accountProvider.refresh()
+        val tier = accountProvider.tier.first()
+        if (tier != AccountTier.APPROVED) {
+            error("Approval required — current tier is ${tier.name}; backup unlocks after admin approval")
+        }
         val db = FirebaseFirestore.getInstance()
         val playlistsCol = db.collection("users").document(uid).collection("playlists")
         // Batched writes: auto-sync now fires on every edit, so writing each
@@ -145,7 +158,12 @@ class PlaylistSyncRepository(
         val db = FirebaseFirestore.getInstance()
         val playlistsSnap = db.collection("users").document(uid).collection("playlists")
             .get().await()
+        // Conflict handling: a playlist with the same name+type already on the
+        // device is reused instead of duplicated; a remote-only entry is created.
+        val localByKey = repo.allPlaylists().associateBy { it.type to it.name }.toMutableMap()
         var restored = 0
+        var failed = 0
+        val failures = mutableListOf<String>()
         playlistsSnap.documents.forEach { doc ->
             val name = doc.getString("name") ?: return@forEach
             val type = runCatching {
@@ -154,19 +172,36 @@ class PlaylistSyncRepository(
             val autoUpdateMode = runCatching {
                 AutoUpdateMode.valueOf(doc.getString("autoUpdateMode") ?: AutoUpdateMode.MANUAL.name)
             }.getOrDefault(AutoUpdateMode.MANUAL)
-            val newId = repo.restorePlaylist(
-                name = name,
-                type = type,
-                source = doc.getString("source"),
-                username = doc.getString("username"),
-                epgUrl = doc.getString("epgUrl"),
-                password = doc.getString("password"),
-                mac = doc.getString("mac"),
-                autoUpdateMode = autoUpdateMode,
-                isActive = doc.getBoolean("isActive") ?: false
-            )
-            if (type.isRemote) runCatching { repo.refresh(newId) }
-            restored++
+            runCatching {
+                val existing = localByKey[type to name]
+                val id = if (existing != null) {
+                    existing.id
+                } else {
+                    val newId = repo.restorePlaylist(
+                        name = name,
+                        type = type,
+                        source = doc.getString("source"),
+                        username = doc.getString("username"),
+                        epgUrl = doc.getString("epgUrl"),
+                        password = doc.getString("password"),
+                        mac = doc.getString("mac"),
+                        autoUpdateMode = autoUpdateMode,
+                        isActive = doc.getBoolean("isActive") ?: false
+                    )
+                    repo.getPlaylist(newId)?.let { localByKey[type to name] = it }
+                    newId
+                }
+                // Re-fetch channels for remote sources; a network failure here
+                // keeps the restored header instead of failing the whole restore.
+                if (type.isRemote) runCatching { repo.refresh(id) }
+                restored++
+            }.onFailure {
+                failed++
+                failures += name
+            }
+        }
+        if (failed > 0) {
+            error("Restored $restored playlist(s); $failed failed (${failures.joinToString().take(120)})")
         }
         restored
     }.also { record(it) }

@@ -61,21 +61,36 @@ class FirestoreAccountProvider : AccountProvider {
     /**
      * Records the user's verification request on their account doc. The rules
      * only let an owner add these timestamps — the grants stay admin-only.
+     * If sign-in bootstrap has not created the account doc yet, create it
+     * first (owner create allows only GUEST/PENDING + profile fields) so the
+     * timestamp update never fails with NOT_FOUND.
      */
     suspend fun requestAccess(finder: Boolean): Result<Unit> {
-        val uid = runCatching { FirebaseAuth.getInstance().currentUser?.uid }.getOrNull()
+        val user = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull()
+        val uid = user?.uid
         if (uid.isNullOrBlank()) {
             return Result.failure(IllegalStateException("Sign in with an email account to request verification."))
         }
         return runCatching {
-            val field = if (finder) "finderRequestedAt" else "testerRequestedAt"
-            FirebaseFirestore.getInstance().collection(COLLECTION).document(uid)
-                .update(
+            val ref = FirebaseFirestore.getInstance().collection(COLLECTION).document(uid)
+            if (!ref.get().await().exists()) {
+                ref.set(
                     mapOf(
-                        field to FieldValue.serverTimestamp(),
+                        "tier" to if (user.isAnonymous) AccountTier.GUEST.name else AccountTier.PENDING.name,
+                        "email" to user.email,
+                        "name" to user.displayName,
+                        "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
+            }
+            val field = if (finder) "finderRequestedAt" else "testerRequestedAt"
+            ref.update(
+                mapOf(
+                    field to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
             if (finder) _finderRequested.value = true else _testerRequested.value = true
         }
     }
@@ -103,8 +118,10 @@ class FirestoreAccountProvider : AccountProvider {
                 ).await()
             } else {
                 val patch = mutableMapOf<String, Any>()
-                if (email != null && snap.getString("email") == null) patch["email"] = email
-                if (name != null && snap.getString("name") == null) patch["name"] = name
+                // Keep the stored profile in sync with the Firebase user, but
+                // never touch tier / access flags (those are admin-only).
+                if (email != null && email.length <= 254 && snap.getString("email") != email) patch["email"] = email
+                if (name != null && name.length <= 60 && snap.getString("name") != name) patch["name"] = name
                 if (patch.isNotEmpty()) {
                     patch["updatedAt"] = FieldValue.serverTimestamp()
                     ref.update(patch).await()

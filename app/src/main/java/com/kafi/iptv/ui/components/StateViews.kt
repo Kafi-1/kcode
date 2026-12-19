@@ -88,6 +88,8 @@ fun EmptyState(
 fun ErrorState(
     message: String,
     onRetry: (() -> Unit)? = null,
+    onPrevious: (() -> Unit)? = null,
+    onNext: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -104,9 +106,20 @@ fun ErrorState(
             color = MaterialTheme.colorScheme.onSurface,
             textAlign = TextAlign.Center
         )
-        if (onRetry != null) {
-            OutlinedButton(onClick = onRetry, modifier = Modifier.padding(top = 20.dp)) {
-                Text("Retry")
+        if (onRetry != null || onPrevious != null || onNext != null) {
+            Row(
+                modifier = Modifier.padding(top = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (onPrevious != null) {
+                    OutlinedButton(onClick = onPrevious) { Text("Previous") }
+                }
+                if (onRetry != null) {
+                    Button(onClick = onRetry) { Text("Retry") }
+                }
+                if (onNext != null) {
+                    OutlinedButton(onClick = onNext) { Text("Next") }
+                }
             }
         }
     }

@@ -64,6 +64,7 @@ import com.kafi.iptv.data.local.entity.ChannelEntity
 import com.kafi.iptv.di.AppContainer
 import com.kafi.iptv.di.appContainer
 import com.kafi.iptv.player.PlayerController
+import com.kafi.iptv.player.StreamKind
 import com.kafi.iptv.ui.components.ChannelListItem
 import com.kafi.iptv.ui.components.ErrorState
 import com.kafi.iptv.ui.components.SectionHeader
@@ -143,8 +144,15 @@ class PlayerViewModel(
         playChannel(ch.id)
     }
 
-    fun next() = playAt((position.value + 1).coerceAtMost(siblings.lastIndex))
-    fun previous() = playAt((position.value - 1).coerceAtLeast(0))
+    fun next() {
+        if (siblings.isEmpty()) return
+        playAt((position.value + 1).coerceAtMost(siblings.lastIndex))
+    }
+
+    fun previous() {
+        if (siblings.isEmpty()) return
+        playAt((position.value - 1).coerceAtLeast(0))
+    }
 
     fun retry() { playbackError.value = false; controller.retry() }
 
@@ -159,7 +167,7 @@ class PlayerViewModel(
         playbackError.value = false
         alternatives.value = emptyList()
         current.value = c
-        controller.play(c.streamUrl, c.userAgent, c.referer)
+        controller.play(c.streamUrl, c.userAgent, c.referer, StreamKind.detect(c.streamUrl).mimeType)
         viewModelScope.launch { historyRepo.record(c) }
     }
 
@@ -233,6 +241,8 @@ fun PlayerScreen(
                 ErrorState(
                     message = stringResource(R.string.unable_to_play),
                     onRetry = { vm.retry() },
+                    onPrevious = { vm.previous() },
+                    onNext = { vm.next() },
                     modifier = Modifier.background(Color.Black.copy(alpha = 0.8f))
                 )
             }
@@ -276,6 +286,8 @@ fun PlayerScreen(
                             ErrorState(
                                 message = stringResource(R.string.unable_to_play),
                                 onRetry = { vm.retry() },
+                                onPrevious = { vm.previous() },
+                                onNext = { vm.next() },
                                 modifier = Modifier.background(Color.Black.copy(alpha = 0.8f))
                             )
                         }

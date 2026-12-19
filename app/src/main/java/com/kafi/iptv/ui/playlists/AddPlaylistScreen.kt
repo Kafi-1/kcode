@@ -140,7 +140,7 @@ class AddPlaylistViewModel(private val container: AppContainer) : ViewModel() {
     fun readFileThen(context: android.content.Context, uri: android.net.Uri, block: (String) -> Unit) =
         viewModelScope.launch {
             error.value = null
-            runCatching { UriIo.readText(context, uri) }
+            runCatching { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { UriIo.readText(context, uri) } }
                 .onSuccess { block(it) }
                 .onFailure { error.value = "Read failed: ${it.message}" }
         }
