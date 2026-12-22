@@ -226,7 +226,14 @@ class PlaylistRepository(
         if (!MAC_PATTERN.matches(normalizedMac)) {
             error("Enter a valid MAC address (e.g. 00:1A:79:AA:BB:CC)")
         }
-        val parsed = MacPortalClient.fetchChannels(cleanPortal, normalizedMac)
+        var reported = 0
+        val report: (Int) -> Unit = { n ->
+            if (n > reported) {
+                reported = n
+                onProgress?.invoke(n)
+            }
+        }
+        val parsed = MacPortalClient.fetchChannels(cleanPortal, normalizedMac, onProgress = report)
         if (parsed.isEmpty()) {
             error("No channels found — check that the MAC is authorized on this portal and the URL is correct")
         }
@@ -240,7 +247,7 @@ class PlaylistRepository(
         )
         try {
             vault.put(macKey(id), normalizedMac)
-            replaceChannels(id, parsed, onProgress)
+            replaceChannels(id, parsed, report)
         } catch (t: Throwable) {
             // Never leave a half-created empty playlist behind if insertion fails.
             runCatching { channelDao.deleteForPlaylist(id) }

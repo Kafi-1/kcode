@@ -3,12 +3,18 @@ package com.kafi.iptv.data.remote
 import com.kafi.iptv.data.model.AccountInfo
 import com.kafi.iptv.data.model.ParsedChannel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Best-effort MAG / Stalker portal client (handshake → token → profile →
@@ -25,6 +31,15 @@ object MacPortalClient {
 
     private const val MAG_UA =
         "Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) MAG200 stbapp ver: 2 rev: 250 Safari/533.3"
+
+    /** Parallel in-flight list requests; portals choke well above this. */
+    private const val PAGE_CONCURRENCY = 12
+
+    /** Pages awaited per batch within a category. */
+    private const val PAGE_FETCH_CHUNK = 64
+
+    /** Safety cap against portals that never return an empty page. */
+    private const val MAX_PAGES = 500
 
     /** Stalker content sections. `type` is the query parameter value. */
     enum class Section(val type: String, val label: String) {
@@ -57,19 +72,26 @@ object MacPortalClient {
      * Lists live channels. Stream URLs stay as Stalker `cmd` values (e.g.
      * `http://localhost/ch/123_`); create_link runs lazily at play time, which
      * keeps large imports fast and avoids storing links that expire.
+     *
+     * [onProgress] is called with the number of raw channel rows fetched so far.
      */
-    suspend fun fetchChannels(input: String, mac: String, maxChannels: Int = 2000): List<ParsedChannel> =
+    suspend fun fetchChannels(
+        input: String,
+        mac: String,
+        maxChannels: Int = 5000,
+        onProgress: ((Int) -> Unit)? = null
+    ): List<ParsedChannel> =
         withContext(Dispatchers.IO) {
             val session = handshake(input, normalizeMac(mac))
                 ?: error("Failed to handshake with Stalker portal — check portal URL, MAC authorization and network reachability")
-            fetchSectionInternal(session, Section.LIVE, maxChannels).channels
+            fetchSectionInternal(session, Section.LIVE, maxChannels, onProgress).channels
         }
 
     /** Fetches live, VOD and series for the tester using one handshake. */
     suspend fun fetchAllSections(
         input: String,
         mac: String,
-        maxPerSection: Int = 3000
+        maxPerSection: Int = 5000
     ): Map<Section, SectionContent> = withContext(Dispatchers.IO) {
         val session = handshake(input, normalizeMac(mac))
             ?: error("Failed to handshake with Stalker portal — check portal URL, MAC authorization and network reachability")
@@ -166,78 +188,105 @@ object MacPortalClient {
         }
     }
 
-    private suspend fun fetchSectionInternal(session: Session, section: Section, maxItems: Int): SectionContent {
-        val categories = fetchCategories(session, section).ifEmpty { listOf("*" to "All") }
-        val out = ArrayList<ParsedChannel>()
-        val seen = HashSet<String>()
+    private suspend fun fetchSectionInternal(
+        session: Session,
+        section: Section,
+        maxItems: Int,
+        onProgress: ((Int) -> Unit)? = null
+    ): SectionContent {
+        val fetched = fetchCategories(session, section)
+        // Most portals expose a "*" (ALL) pseudo-genre that repeats every
+        // channel; prefer the named genres so each channel keeps its category.
+        val categories = fetched.filter { it.first != "*" }.ifEmpty {
+            fetched.ifEmpty { listOf("*" to "All") }
+        }
         val contentType = when (section) {
             Section.LIVE -> "LIVE"
             Section.VOD -> "VOD"
             Section.SERIES -> "SERIES"
         }
-
-        for ((categoryId, categoryTitle) in categories) {
-            collectSection(session, section, categoryId, categoryTitle, contentType, maxItems, out, seen)
-            if (out.size >= maxItems) break
-        }
-        // Most portals list everything under `genre=*` even when named genres
-        // exist; the reverse (named genres all empty, `*` populated) also
-        // happens, so retry once before declaring the section empty.
-        if (out.isEmpty() && categories.none { it.first == "*" }) {
-            collectSection(session, section, "*", "All", contentType, maxItems, out, seen)
+        val semaphore = Semaphore(PAGE_CONCURRENCY)
+        val rowsFetched = AtomicInteger(0)
+        val groups = collectCategories(session, section, categories, contentType, semaphore, rowsFetched, onProgress)
+        var out = mergeChannels(groups, maxItems)
+        // Named genres can all be empty while `*` is populated; retry once.
+        if (out.isEmpty() && categories.none { it.first == "*" } && fetched.any { it.first == "*" }) {
+            val fallback = collectCategories(
+                session, section, listOf("*" to "All"), contentType, semaphore, rowsFetched, onProgress
+            )
+            out = mergeChannels(fallback, maxItems)
         }
         return SectionContent(categories, out)
     }
 
-    private suspend fun collectSection(
+    private suspend fun collectCategories(
         session: Session,
         section: Section,
-        categoryId: String,
-        categoryTitle: String,
+        categories: List<Pair<String, String>>,
         contentType: String,
-        maxItems: Int,
-        out: MutableList<ParsedChannel>,
-        seen: MutableSet<String>
-    ) {
-        var page = 1
-        while (out.size < maxItems) {
-            val items = orderedList(session, section, categoryId, page) ?: break
-            if (items.length() == 0) break
-            for (idx in 0 until items.length()) {
-                val item = items.optJSONObject(idx) ?: continue
-                val rawCmd = item.optString("cmd")
-                val id = item.opt("id")?.toString().orEmpty()
-                if (rawCmd.isBlank() && id.isBlank()) continue
-                val cmd = cleanCmd(rawCmd).ifBlank {
-                    if (id.isNotBlank()) "http://localhost/ch/${id}_" else ""
+        semaphore: Semaphore,
+        rowsFetched: AtomicInteger,
+        onProgress: ((Int) -> Unit)?
+    ): List<List<ParsedChannel>> = coroutineScope {
+        categories.map { (categoryId, categoryTitle) ->
+            async {
+                val channels = ArrayList<ParsedChannel>()
+                for (items in orderedPages(session, section, categoryId, semaphore)) {
+                    for (idx in 0 until items.length()) {
+                        val item = items.optJSONObject(idx) ?: continue
+                        parseItem(item, categoryTitle, session, contentType)?.let { channels.add(it) }
+                    }
+                    onProgress?.invoke(rowsFetched.addAndGet(items.length()))
                 }
-                val key = if (cmd.isNotBlank()) cmd else "id:$id"
-                if (!seen.add(key)) continue
-                val name = item.optString("name").ifBlank { item.optString("title") }.ifBlank { "Channel" }
-                val logo = item.optString("logo").ifBlank { item.optString("favicon") }
-                    .ifBlank { item.optString("screenshot_uri") }.ifBlank { null }
-                val number = item.opt("number")?.toString()
-                out.add(
-                    ParsedChannel(
-                        name = name,
-                        streamUrl = cmd,
-                        logoUrl = logo,
-                        category = categoryTitle,
-                        channelNumber = number,
-                        tvgName = name,
-                        extraAttrs = mapOf(
-                            "portal" to session.endpoint,
-                            "mac" to session.mac,
-                            "cmd" to cmd,
-                            "contentType" to contentType
-                        )
-                    )
-                )
-                if (out.size >= maxItems) break
+                channels
             }
-            page++
-            if (page > 200) break
+        }.awaitAll()
+    }
+
+    private fun mergeChannels(
+        groups: List<List<ParsedChannel>>,
+        maxItems: Int
+    ): List<ParsedChannel> {
+        val out = ArrayList<ParsedChannel>()
+        val seen = HashSet<String>()
+        for (group in groups) {
+            for (channel in group) {
+                if (out.size >= maxItems) return out
+                if (seen.add(channel.streamUrl)) out.add(channel)
+            }
         }
+        return out
+    }
+
+    private fun parseItem(
+        item: JSONObject,
+        categoryTitle: String,
+        session: Session,
+        contentType: String
+    ): ParsedChannel? {
+        val rawCmd = item.optString("cmd")
+        val id = item.opt("id")?.toString().orEmpty()
+        if (rawCmd.isBlank() && id.isBlank()) return null
+        val cmd = cleanCmd(rawCmd).ifBlank {
+            if (id.isNotBlank()) "http://localhost/ch/${id}_" else ""
+        }
+        val name = item.optString("name").ifBlank { item.optString("title") }.ifBlank { "Channel" }
+        val logo = item.optString("logo").ifBlank { item.optString("favicon") }
+            .ifBlank { item.optString("screenshot_uri") }.ifBlank { null }
+        return ParsedChannel(
+            name = name,
+            streamUrl = cmd,
+            logoUrl = logo,
+            category = categoryTitle,
+            channelNumber = item.opt("number")?.toString(),
+            tvgName = name,
+            extraAttrs = mapOf(
+                "portal" to session.endpoint,
+                "mac" to session.mac,
+                "cmd" to cmd,
+                "contentType" to contentType
+            )
+        )
     }
 
     private suspend fun fetchCategories(session: Session, section: Section): List<Pair<String, String>> =
@@ -255,22 +304,80 @@ object MacPortalClient {
             }
         }.getOrDefault(emptyList())
 
-    private suspend fun orderedList(
+    private data class PageResult(val items: JSONArray, val totalItems: Int, val maxPageItems: Int)
+
+    /**
+     * Fetches every page of one category. The portal serves 14 rows per page
+     * at ~2.5s each, so sequential paging of a large list takes minutes; pages
+     * are fetched concurrently with a shared permit pool instead. `total_items`
+     * / `max_page_items` from page 1 bound the page count; portals that omit
+     * them fall back to walking pages until an empty one.
+     */
+    private suspend fun orderedPages(
+        session: Session,
+        section: Section,
+        categoryId: String,
+        semaphore: Semaphore
+    ): List<JSONArray> = coroutineScope {
+        val first = semaphore.withPermit { orderedPageWithRetry(session, section, categoryId, 1) }
+            ?: return@coroutineScope emptyList()
+        val pages = ArrayList<JSONArray>().apply { add(first.items) }
+        val total = first.totalItems
+        val perPage = first.maxPageItems
+        if (total > 0 && perPage > 0) {
+            val lastPage = ((total + perPage - 1) / perPage).coerceIn(1, MAX_PAGES)
+            var start = 2
+            while (start <= lastPage) {
+                val end = minOf(lastPage, start + PAGE_FETCH_CHUNK - 1)
+                val batch = (start..end).map { page ->
+                    async { semaphore.withPermit { orderedPageWithRetry(session, section, categoryId, page)?.items } }
+                }.awaitAll()
+                batch.filterNotNull().forEach { pages.add(it) }
+                start = end + 1
+            }
+        } else {
+            var page = 2
+            while (page <= MAX_PAGES) {
+                val items = semaphore.withPermit { orderedPageWithRetry(session, section, categoryId, page) }?.items
+                if (items == null || items.length() == 0) break
+                pages.add(items)
+                page++
+            }
+        }
+        pages
+    }
+
+    private suspend fun orderedPageWithRetry(
         session: Session,
         section: Section,
         categoryId: String,
         page: Int
-    ): JSONArray? = runCatching {
+    ): PageResult? = orderedPage(session, section, categoryId, page)
+        ?: orderedPage(session, section, categoryId, page)
+
+    private suspend fun orderedPage(
+        session: Session,
+        section: Section,
+        categoryId: String,
+        page: Int
+    ): PageResult? = runCatching {
         val categoryParam = if (section == Section.LIVE) "genre" else "category"
         val sort = if (section == Section.LIVE) "number" else "added"
         val url = "${session.endpoint}?type=${section.type}&action=get_ordered_list&$categoryParam=$categoryId&p=$page" +
             "&token=${session.token}&sortby=$sort&fav=0&hd=0&not_ended=0&JsHttpRequest=1-xml"
         val json = parseJson(HttpClientProvider.getString(url, authHeaders(session))) ?: return@runCatching null
         val jsObj = json.optJSONObject("js")
-        jsObj?.optJSONArray("data")
+        val arr = jsObj?.optJSONArray("data")
             ?: json.optJSONArray("data")
             ?: jsObj?.let { jsArrayOrWrapped(it) }
             ?: json.optJSONArray("js")
+            ?: return@runCatching null
+        val meta = jsObj ?: json
+        PageResult(
+            items = arr,
+            totalItems = meta.opt("total_items").asIntOrNull() ?: 0,
+            maxPageItems = meta.opt("max_page_items").asIntOrNull() ?: arr.length().coerceAtLeast(1)
+        )
     }.getOrNull()
 
     private suspend fun resolveLink(session: Session, section: Section, cmd: String): String? {

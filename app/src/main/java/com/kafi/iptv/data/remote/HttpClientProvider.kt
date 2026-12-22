@@ -12,6 +12,9 @@ object HttpClientProvider {
 
     val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            // OkHttp's default of 5 per host serializes the portal's parallel
+            // page fetches, which are the bulk of a MAC-portal import.
+            .dispatcher(okhttp3.Dispatcher().apply { maxRequestsPerHost = 16 })
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .followRedirects(true)
