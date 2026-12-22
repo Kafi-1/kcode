@@ -75,6 +75,7 @@ enum class TesterKind(
     FINDER("FINDER", "Stream Finder", "Capture video streams from a web page", Icons.Filled.TravelExplore, finder = true),
     M3U("M3U", "M3U / M3U8 Tester", "Play an M3U / M3U8 URL directly", Icons.AutoMirrored.Filled.PlaylistPlay),
     HLS("HLS", "HLS Stream Tester", "Play an .m3u8 stream directly", Icons.Filled.PlayCircle),
+    DASH("DASH", "DASH Stream Tester", "Play an .mpd (DASH) stream directly", Icons.Filled.PlayCircle),
     TS("TS", "MPEG-TS Tester", "Play a .ts live stream directly", Icons.Filled.Movie),
     MP4("MP4", "MP4 Stream Tester", "Play an MP4 video URL directly", Icons.Filled.Videocam),
     MP3("MP3", "MP3 Stream Tester", "Play an MP3 audio URL directly", Icons.Filled.MusicNote),

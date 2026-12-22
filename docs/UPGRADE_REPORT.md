@@ -41,7 +41,9 @@ let Actions surface errors.
 - `AuthRepository` (anonymous, email/password, register, reset, link, Google)
   with graceful degradation.
 - `FirestoreAccountProvider` (server-authoritative tiers + bootstrap doc).
-- `PlaylistSyncRepository` (metadata backup; paginated pull; secrets never sent).
+- `PlaylistSyncRepository` (metadata backup; paginated pull). Provider
+  credentials ARE mirrored to `users/{uid}/playlists` for APPROVED accounts only
+  (plaintext in Firestore, readable by owner + admins; see rules note).
 - `firestore.rules`, Cloud Functions source (`functions/`), App Check init.
 
 **Phase 6 — tests/docs**

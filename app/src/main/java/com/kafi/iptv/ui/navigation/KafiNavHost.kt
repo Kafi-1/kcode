@@ -1,5 +1,9 @@
 package com.kafi.iptv.ui.navigation
 
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.widget.Toast
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Scaffold
@@ -12,7 +16,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.kafi.iptv.R
 import com.kafi.iptv.data.model.AccountTier
+import com.kafi.iptv.data.model.AutoUpdateMode
+import com.kafi.iptv.data.model.PlaylistType
 import com.kafi.iptv.data.remote.AppGate
 import com.kafi.iptv.ui.update.UpdateRequiredScreen
 import kotlinx.coroutines.launch
@@ -48,14 +55,30 @@ import com.kafi.iptv.ui.testing.TesterScreen
 import com.kafi.iptv.ui.testing.TestingCenterScreen
 import com.kafi.iptv.ui.testing.VerificationGate
 import com.kafi.iptv.ui.theme.KafiTheme
+import com.kafi.iptv.util.UriIo
 
 /** Small settle window so one edit doesn't fire several backup passes. */
 private const val SYNC_DEBOUNCE_MS = 400L
 
+/** Best-effort playlist name from a content:// or file:// URI. */
+private fun importNameFor(context: Context, uri: Uri): String {
+    val display = runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    }.getOrNull()
+    return (display ?: uri.lastPathSegment?.substringAfterLast('/'))
+        ?.substringBeforeLast('.')
+        ?.takeIf { it.isNotBlank() }
+        ?.take(30)
+        ?: "Imported Playlist"
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun KafiAppRoot() {
-    val container = LocalContext.current.appContainer()
+    val context = LocalContext.current
+    val container = context.appContainer()
     val settings by container.settingsRepository.settings
         .collectAsStateWithLifecycle(initialValue = AppSettings())
     val authUser by container.authRepository.authState
@@ -87,10 +110,20 @@ fun KafiAppRoot() {
     KafiTheme(themeMode = settings.themeMode) {
         val blocked = gate as? AppGate.Blocked
         if (blocked != null) {
+            // While blocked, keep polling the admin config so the app unlocks by
+            // itself as soon as the admin lifts the freeze or the user updates.
+            LaunchedEffect(blocked) {
+                while (true) {
+                    kotlinx.coroutines.delay(15_000)
+                    container.remoteConfigRepository.refresh()
+                }
+            }
             UpdateRequiredScreen(
                 message = blocked.message,
                 updateUrl = blocked.updateUrl,
-                installedVersion = container.remoteConfigRepository.installedVersionName
+                installedVersion = container.remoteConfigRepository.installedVersionName,
+                requiredVersion = blocked.requiredVersionName,
+                onRecheck = { scope.launch { container.remoteConfigRepository.refresh() } }
             )
             return@KafiTheme
         }
@@ -99,6 +132,32 @@ fun KafiAppRoot() {
         val backStackEntry by navController.currentBackStackEntryAsState()
         val currentRoute = backStackEntry?.destination?.route
 
+        // Import an .m3u/.m3u8 file opened from another app (ACTION_VIEW).
+        LaunchedEffect(Unit) {
+            container.pendingImport.collect { uri ->
+                if (uri == null) return@collect
+                container.pendingImport.value = null
+                val name = importNameFor(context, uri)
+                val msg = runCatching {
+                    val tier = container.accountProvider.tier.first()
+                    if (!tier.canAddPlaylist || container.playlistRepository.playlistCount() >= tier.maxPlaylists) {
+                        throw IllegalStateException(context.getString(R.string.playlist_limit_reached))
+                    }
+                    val content = UriIo.readText(context, uri)
+                    val id = container.playlistRepository.importFromContent(
+                        name = name,
+                        content = content,
+                        type = PlaylistType.LOCAL_FILE,
+                        source = null,
+                        autoUpdateMode = AutoUpdateMode.MANUAL
+                    )
+                    navController.navigate(Routes.playlistDetail(id))
+                    "Imported \"$name\""
+                }.getOrElse { "Import failed: ${it.message ?: "unknown error"}" }
+                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+            }
+        }
+
         // Auto-sync the signed-in APPROVED user's data to Firestore: once on
         // open/sign-in, then again as soon as playlists, channels or test results
         // change. The short debounce only coalesces bursts (e.g. a bulk import),
@@ -106,6 +165,9 @@ fun KafiAppRoot() {
         // tiers stay local-only.
         LaunchedEffect(settings.autoBackup, authUser?.uid, accountTier) {
             if (settings.autoBackup && authUser != null && accountTier == AccountTier.APPROVED) {
+                // Don't compete with first-frame rendering: let the home screen
+                // settle before the first Firestore backup runs.
+                kotlinx.coroutines.delay(1500)
                 combine(
                     container.playlistRepository.observePlaylists(),
                     container.playlistRepository.observeChannelChanges(),

@@ -335,8 +335,9 @@ fun SettingsScreen(
                 Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     OutlinedButton(
                         onClick = {
-                            AutoUpdateScheduler.refreshAllNow(context)
-                            vm.notify(refreshMsg)
+                            runCatching { AutoUpdateScheduler.refreshAllNow(context) }
+                                .onSuccess { vm.notify(refreshMsg) }
+                                .onFailure { vm.notify("Refresh failed: ${it.message}") }
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {

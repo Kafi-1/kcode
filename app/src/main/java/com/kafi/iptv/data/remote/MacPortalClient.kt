@@ -3,11 +3,6 @@ package com.kafi.iptv.data.remote
 import com.kafi.iptv.data.model.AccountInfo
 import com.kafi.iptv.data.model.ParsedChannel
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -28,7 +23,6 @@ import java.util.Locale
  */
 object MacPortalClient {
 
-    private const val RESOLVE_CONCURRENCY = 12
     private const val MAG_UA =
         "Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) MAG200 stbapp ver: 2 rev: 250 Safari/533.3"
 
@@ -59,12 +53,16 @@ object MacPortalClient {
         return if (hex.length == 12) hex.chunked(2).joinToString(":") else cleaned
     }
 
+    /**
+     * Lists live channels. Stream URLs stay as Stalker `cmd` values (e.g.
+     * `http://localhost/ch/123_`); create_link runs lazily at play time, which
+     * keeps large imports fast and avoids storing links that expire.
+     */
     suspend fun fetchChannels(input: String, mac: String, maxChannels: Int = 2000): List<ParsedChannel> =
         withContext(Dispatchers.IO) {
             val session = handshake(input, normalizeMac(mac))
                 ?: error("Failed to handshake with Stalker portal — check portal URL, MAC authorization and network reachability")
-            val content = fetchSectionInternal(session, Section.LIVE, maxChannels)
-            resolveAll(session, Section.LIVE, content.channels)
+            fetchSectionInternal(session, Section.LIVE, maxChannels).channels
         }
 
     /** Fetches live, VOD and series for the tester using one handshake. */
@@ -141,17 +139,32 @@ object MacPortalClient {
     }
 
     private suspend fun handshakeAt(endpoint: String, mac: String): Session? = runCatching {
-        val url = "$endpoint?type=stb&action=handshake&token=&JsHttpRequest=1-xml"
+        val url = "$endpoint?type=stb&action=handshake&token=&prehash=false&JsHttpRequest=1-xml"
         val resp = HttpClientProvider.get(url, baseHeaders(mac, endpoint))
-        val json = JSONObject(resp.body)
-        val token = json.optJSONObject("js")?.optString("token").orEmpty().ifBlank { json.optString("token") }
-        if (token.isBlank()) return@runCatching null
+        val json = parseJson(resp.body) ?: return@runCatching null
+        val js = json.optJSONObject("js")
+        val token = js?.optString("token").orEmpty()
+            .ifBlank { json.optString("token") }
+            .ifBlank { js?.optString("auth").orEmpty() }
+        if (token.isBlank() || token == "null") return@runCatching null
         val cookies = resp.headers.values("Set-Cookie")
             .mapNotNull { it.substringBefore(';').trim().takeIf { c -> c.contains('=') } }
             .distinct()
             .joinToString("; ")
-        Session(endpoint, mac, token, cookies)
+        val session = Session(endpoint, mac, token, cookies)
+        // Real MAG clients always authorize the token via get_profile before
+        // listing anything. Portals that skip this reject the later requests.
+        authorize(session)
+        session
     }.getOrNull()
+
+    /** Calls get_profile to bind the handshake token to the MAC session. */
+    private suspend fun authorize(session: Session) {
+        runCatching {
+            val url = "${session.endpoint}?type=stb&action=get_profile&hd=1&token=${session.token}&JsHttpRequest=1-xml"
+            HttpClientProvider.getString(url, authHeaders(session))
+        }
+    }
 
     private suspend fun fetchSectionInternal(session: Session, section: Section, maxItems: Int): SectionContent {
         val categories = fetchCategories(session, section).ifEmpty { listOf("*" to "All") }
@@ -164,54 +177,74 @@ object MacPortalClient {
         }
 
         for ((categoryId, categoryTitle) in categories) {
-            var page = 1
-            while (out.size < maxItems) {
-                val items = orderedList(session, section, categoryId, page) ?: break
-                if (items.length() == 0) break
-                for (idx in 0 until items.length()) {
-                    val item = items.optJSONObject(idx) ?: continue
-                    val rawCmd = item.optString("cmd")
-                    val id = item.opt("id")?.toString().orEmpty()
-                    if (rawCmd.isBlank() && id.isBlank()) continue
-                    val cmd = cleanCmd(rawCmd).ifBlank {
-                        if (id.isNotBlank()) "http://localhost/ch/${id}_" else ""
-                    }
-                    val key = if (cmd.isNotBlank()) cmd else "id:$id"
-                    if (!seen.add(key)) continue
-                    val name = item.optString("name").ifBlank { item.optString("title") }.ifBlank { "Channel" }
-                    val logo = item.optString("logo").ifBlank { item.optString("favicon") }
-                        .ifBlank { item.optString("screenshot_uri") }.ifBlank { null }
-                    val number = item.opt("number")?.toString()
-                    out.add(
-                        ParsedChannel(
-                            name = name,
-                            streamUrl = cmd,
-                            logoUrl = logo,
-                            category = categoryTitle,
-                            channelNumber = number,
-                            tvgName = name,
-                            extraAttrs = mapOf(
-                                "portal" to session.endpoint,
-                                "mac" to session.mac,
-                                "cmd" to cmd,
-                                "contentType" to contentType
-                            )
-                        )
-                    )
-                    if (out.size >= maxItems) break
-                }
-                page++
-                if (page > 200) break
-            }
+            collectSection(session, section, categoryId, categoryTitle, contentType, maxItems, out, seen)
+            if (out.size >= maxItems) break
+        }
+        // Most portals list everything under `genre=*` even when named genres
+        // exist; the reverse (named genres all empty, `*` populated) also
+        // happens, so retry once before declaring the section empty.
+        if (out.isEmpty() && categories.none { it.first == "*" }) {
+            collectSection(session, section, "*", "All", contentType, maxItems, out, seen)
         }
         return SectionContent(categories, out)
+    }
+
+    private suspend fun collectSection(
+        session: Session,
+        section: Section,
+        categoryId: String,
+        categoryTitle: String,
+        contentType: String,
+        maxItems: Int,
+        out: MutableList<ParsedChannel>,
+        seen: MutableSet<String>
+    ) {
+        var page = 1
+        while (out.size < maxItems) {
+            val items = orderedList(session, section, categoryId, page) ?: break
+            if (items.length() == 0) break
+            for (idx in 0 until items.length()) {
+                val item = items.optJSONObject(idx) ?: continue
+                val rawCmd = item.optString("cmd")
+                val id = item.opt("id")?.toString().orEmpty()
+                if (rawCmd.isBlank() && id.isBlank()) continue
+                val cmd = cleanCmd(rawCmd).ifBlank {
+                    if (id.isNotBlank()) "http://localhost/ch/${id}_" else ""
+                }
+                val key = if (cmd.isNotBlank()) cmd else "id:$id"
+                if (!seen.add(key)) continue
+                val name = item.optString("name").ifBlank { item.optString("title") }.ifBlank { "Channel" }
+                val logo = item.optString("logo").ifBlank { item.optString("favicon") }
+                    .ifBlank { item.optString("screenshot_uri") }.ifBlank { null }
+                val number = item.opt("number")?.toString()
+                out.add(
+                    ParsedChannel(
+                        name = name,
+                        streamUrl = cmd,
+                        logoUrl = logo,
+                        category = categoryTitle,
+                        channelNumber = number,
+                        tvgName = name,
+                        extraAttrs = mapOf(
+                            "portal" to session.endpoint,
+                            "mac" to session.mac,
+                            "cmd" to cmd,
+                            "contentType" to contentType
+                        )
+                    )
+                )
+                if (out.size >= maxItems) break
+            }
+            page++
+            if (page > 200) break
+        }
     }
 
     private suspend fun fetchCategories(session: Session, section: Section): List<Pair<String, String>> =
         runCatching {
             val action = if (section == Section.LIVE) "get_genres" else "get_categories"
-            val url = "${session.endpoint}?type=${section.type}&action=$action&JsHttpRequest=1-xml"
-            val json = JSONObject(HttpClientProvider.getString(url, authHeaders(session)))
+            val url = "${session.endpoint}?type=${section.type}&action=$action&token=${session.token}&JsHttpRequest=1-xml"
+            val json = parseJson(HttpClientProvider.getString(url, authHeaders(session))) ?: return@runCatching emptyList()
             val arr = json.optJSONObject("js")?.let { jsArrayOrWrapped(it) } ?: jsArrayOrWrapped(json)
             (0 until arr.length()).mapNotNull { i ->
                 val g = arr.optJSONObject(i) ?: return@mapNotNull null
@@ -231,8 +264,8 @@ object MacPortalClient {
         val categoryParam = if (section == Section.LIVE) "genre" else "category"
         val sort = if (section == Section.LIVE) "number" else "added"
         val url = "${session.endpoint}?type=${section.type}&action=get_ordered_list&$categoryParam=$categoryId&p=$page" +
-            "&sortby=$sort&fav=0&hd=0&not_ended=0&JsHttpRequest=1-xml"
-        val json = JSONObject(HttpClientProvider.getString(url, authHeaders(session)))
+            "&token=${session.token}&sortby=$sort&fav=0&hd=0&not_ended=0&JsHttpRequest=1-xml"
+        val json = parseJson(HttpClientProvider.getString(url, authHeaders(session))) ?: return@runCatching null
         val jsObj = json.optJSONObject("js")
         jsObj?.optJSONArray("data")
             ?: json.optJSONArray("data")
@@ -246,8 +279,8 @@ object MacPortalClient {
         for (endpoint in endpoints) {
             val result = runCatching {
                 val url = "$endpoint?type=${section.type}&action=create_link&cmd=${URLEncoder.encode(cleaned, "UTF-8")}" +
-                    "&series=&forced_storage=0&disable_ad=0&download=0&JsHttpRequest=1-xml"
-                val json = JSONObject(HttpClientProvider.getString(url, authHeaders(session)))
+                    "&series=&forced_storage=0&disable_ad=0&download=0&token=${session.token}&JsHttpRequest=1-xml"
+                val json = parseJson(HttpClientProvider.getString(url, authHeaders(session))) ?: return@runCatching null
                 val js = json.optJSONObject("js")
                 val raw = js?.optString("cmd").orEmpty()
                     .ifBlank { js?.optString("StreamingURL").orEmpty() }
@@ -261,39 +294,27 @@ object MacPortalClient {
         return null
     }
 
-    private suspend fun resolveAll(
-        session: Session,
-        section: Section,
-        channels: List<ParsedChannel>
-    ): List<ParsedChannel> {
-        if (channels.isEmpty()) return channels
-        val gate = Semaphore(RESOLVE_CONCURRENCY)
-        return coroutineScope {
-            channels.map { ch ->
-                async(Dispatchers.IO) {
-                    val cmd = cleanCmd(ch.extraAttrs["cmd"].orEmpty())
-                    val resolved = when {
-                        cmd.isBlank() -> ch.streamUrl
-                        cmd.startsWith("http", true) && !cmd.contains("localhost", true) -> cmd
-                        else -> gate.withPermit { resolveLink(session, section, cmd) } ?: ch.streamUrl
-                    }
-                    if (resolved == ch.streamUrl) ch else ch.copy(streamUrl = resolved)
-                }
-            }.awaitAll()
-        }
-    }
-
     private suspend fun getProfile(session: Session): JSONObject? = runCatching {
         val url = "${session.endpoint}?type=stb&action=get_profile&hd=1&token=${session.token}&JsHttpRequest=1-xml"
-        val json = JSONObject(HttpClientProvider.getString(url, authHeaders(session)))
+        val json = parseJson(HttpClientProvider.getString(url, authHeaders(session))) ?: return@runCatching null
         json.optJSONObject("js") ?: json
     }.getOrNull()
 
     private suspend fun getMainInfo(session: Session): JSONObject? = runCatching {
-        val url = "${session.endpoint}?type=account_info&action=get_main_info&JsHttpRequest=1-xml"
-        val json = JSONObject(HttpClientProvider.getString(url, authHeaders(session)))
+        val url = "${session.endpoint}?type=account_info&action=get_main_info&token=${session.token}&JsHttpRequest=1-xml"
+        val json = parseJson(HttpClientProvider.getString(url, authHeaders(session))) ?: return@runCatching null
         json.optJSONObject("js") ?: json
     }.getOrNull()
+
+    /** Parses a Stalker response tolerantly (BOM, leading junk, trailing bytes). */
+    private fun parseJson(body: String): JSONObject? {
+        val trimmed = body.trim().removePrefix("\uFEFF")
+        val start = trimmed.indexOf('{')
+        if (start < 0) return null
+        val end = trimmed.lastIndexOf('}')
+        val slice = if (end > start) trimmed.substring(start, end + 1) else trimmed.substring(start)
+        return runCatching { JSONObject(slice) }.getOrNull()
+    }
 
     // ---- endpoint discovery ---------------------------------------------
 
@@ -375,10 +396,21 @@ object MacPortalClient {
 
     private fun refererOf(endpoint: String): String =
         runCatching { java.net.URI(endpoint) }.getOrNull()?.let { u ->
-            "${u.scheme ?: "http"}://${u.authority}/"
+            val path = u.path.orEmpty()
+            val dir = path.substringBeforeLast('/', "").let { if (it.isEmpty()) "/" else "$it/" }
+            "${u.scheme ?: "http"}://${u.authority}$dir"
         } ?: endpoint
 
-    private fun cleanCmd(cmd: String): String = cmd.trim().removePrefix("ffmpeg ").trim()
+    private fun cleanCmd(cmd: String): String {
+        var value = cmd.trim()
+        for (prefix in listOf("ffmpeg ", "ffrt3 ", "ffrt2 ", "ffrt ", "auto ", "mpv ")) {
+            if (value.startsWith(prefix, ignoreCase = true)) {
+                value = value.substring(prefix.length).trim()
+                break
+            }
+        }
+        return value
+    }
 
     private fun String.toEpochSec(): Long? {
         val v = trim()

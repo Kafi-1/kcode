@@ -13,9 +13,11 @@ rules_version = '2';
 //     firebase-config.js. Admins have explicit privileges on every collection
 //     below — there is NO catch-all wildcard rule.
 //   * Regular users (including anonymous guests) can only touch their own data.
-//     They may bootstrap their own accounts/{uid} doc as GUEST/PENDING, request
-//     verification through timestamps, and read/write their own playlists/tests.
-//     They can NEVER change their own tier, testerAccess or finderAccess.
+//     They may bootstrap their own accounts/{uid} doc as GUEST/PENDING and
+//     request verification through timestamps, and they can NEVER change their
+//     own tier, testerAccess or finderAccess. Cloud data under users/{uid}/...
+//     (playlists, tests) is readable/writable only once the account is APPROVED
+//     (or by an admin), matching the app-side backup/restore gate.
 //
 // NOTE ON SENSITIVE DATA: playlist credentials (Xtream username/password, MAC)
 // are stored in plain text under users/{uid}/playlists and are readable only by
@@ -52,6 +54,13 @@ service cloud.firestore {
 
     function isAdmin() {
       return isAdminEmail() || isAdminClaim();
+    }
+
+    // APPROVED accounts only (admin-granted). A missing accounts/{uid} doc
+    // fails the get() and therefore denies, which is the intended default.
+    function isApproved(uid) {
+      return isSignedIn()
+        && get(/databases/$(database)/documents/accounts/$(uid)).data.tier == 'APPROVED';
     }
 
     // Profile fields: optional strings with sane length limits.
@@ -111,29 +120,30 @@ service cloud.firestore {
     }
 
     // ---------------------------------------------------------- per-user data
-    // users/{uid}/... is private to its owner; admins can read/write every
-    // user's data in the panel (details, cloud library edit/delete).
+    // users/{uid}/... is private to its owner and only available to APPROVED
+    // accounts (cloud backup/restore); admins can read/write every user's data
+    // in the panel (details, cloud library edit/delete).
     match /users/{uid} {
-      allow read: if isOwner(uid) || isAdmin();
-      allow write: if isOwner(uid) || isAdmin();
+      allow read: if isAdmin() || (isOwner(uid) && isApproved(uid));
+      allow write: if isAdmin() || (isOwner(uid) && isApproved(uid));
 
       // Playlist credentials (name/type/source/username/password/mac). Stored
       // in plain text — see the note at the top of this file.
       match /playlists/{playlistId} {
-        allow read: if isOwner(uid) || isAdmin();
-        allow write: if isOwner(uid) || isAdmin();
+        allow read: if isAdmin() || (isOwner(uid) && isApproved(uid));
+        allow write: if isAdmin() || (isOwner(uid) && isApproved(uid));
 
         // Legacy channel docs under a playlist (cleaned up on sync).
         match /channels/{channelId} {
-          allow read: if isOwner(uid) || isAdmin();
-          allow write: if isOwner(uid) || isAdmin();
+          allow read: if isAdmin() || (isOwner(uid) && isApproved(uid));
+          allow write: if isAdmin() || (isOwner(uid) && isApproved(uid));
         }
       }
 
       // Test history.
       match /tests/{testId} {
-        allow read: if isOwner(uid) || isAdmin();
-        allow write: if isOwner(uid) || isAdmin();
+        allow read: if isAdmin() || (isOwner(uid) && isApproved(uid));
+        allow write: if isAdmin() || (isOwner(uid) && isApproved(uid));
       }
     }
 

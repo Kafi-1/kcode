@@ -33,13 +33,28 @@ object HttpClientProvider {
     suspend fun getString(url: String, headers: Map<String, String> = emptyMap()): String =
         get(url, headers).body
 
+    /** Upper bound for downloaded playlist/config bodies (32 MB). */
+    private const val MAX_TEXT_BYTES = 32L * 1024 * 1024
+
     suspend fun get(url: String, headers: Map<String, String> = emptyMap()): TextResponse =
         withContext(Dispatchers.IO) {
             val builder = Request.Builder().url(url)
             headers.forEach { (k, v) -> builder.addHeader(k, v) }
             client.newCall(builder.build()).execute().use { response ->
                 if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
-                TextResponse(response.body?.string().orEmpty(), response.headers)
+                val body = response.body
+                val text = if (body == null) "" else {
+                    if (body.contentLength() > MAX_TEXT_BYTES) {
+                        throw IOException("Response too large (limit 32 MB)")
+                    }
+                    val source = body.source()
+                    source.request(MAX_TEXT_BYTES + 1)
+                    if (source.buffer.size > MAX_TEXT_BYTES) {
+                        throw IOException("Response too large (limit 32 MB)")
+                    }
+                    source.buffer.readString(Charsets.UTF_8)
+                }
+                TextResponse(text, response.headers)
             }
         }
 

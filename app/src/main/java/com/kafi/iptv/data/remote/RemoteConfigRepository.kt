@@ -22,7 +22,11 @@ data class AppConfig(
 sealed interface AppGate {
     object Loading : AppGate
     object Open : AppGate
-    data class Blocked(val message: String, val updateUrl: String) : AppGate
+    data class Blocked(
+        val message: String,
+        val updateUrl: String,
+        val requiredVersionName: String = ""
+    ) : AppGate
 }
 
 /**
@@ -71,18 +75,28 @@ class RemoteConfigRepository(private val context: Context) {
     }
 
     private fun evaluate(config: AppConfig): AppGate {
-        val outdated = config.forceUpdate &&
-            config.minVersionCode > 0L &&
-            installedVersionCode < config.minVersionCode
+        // Two independent ways an admin can force an update:
+        //  - minVersionCode is a hard floor (blocks regardless of the flag)
+        //  - forceUpdate + latestVersionCode blocks anyone below the latest build
+        val belowMin = config.minVersionCode > 0L && installedVersionCode < config.minVersionCode
+        val belowLatest = config.forceUpdate &&
+            config.latestVersionCode > 0L &&
+            installedVersionCode < config.latestVersionCode
+        val outdated = belowMin || belowLatest
         return if (outdated) {
+            val required = config.latestVersionName.takeIf { it.isNotBlank() }
             AppGate.Blocked(
                 config.message.takeIf { it.isNotBlank() } ?: DEFAULT_MESSAGE,
-                config.updateUrl
+                config.updateUrl,
+                required.orEmpty()
             )
         } else {
             AppGate.Open
         }
     }
+
+    /** True when the last cached config already forces an update (cold-start gate). */
+    fun isBlockedNow(): Boolean = _state.value is AppGate.Blocked
 
     private fun cachedGate(): AppGate {
         val cached = AppConfig(

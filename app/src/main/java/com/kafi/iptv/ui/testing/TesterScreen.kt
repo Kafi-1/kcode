@@ -104,7 +104,8 @@ fun TesterScreen(kind: String, onBack: () -> Unit, onPlayUrl: (String) -> Unit =
     when (kind) {
         TesterKind.XTREAM.kind, TesterKind.MAC.kind ->
             PortalTesterScreen(kind, title, onBack, onPlayUrl)
-        TesterKind.M3U.kind, TesterKind.HLS.kind, TesterKind.TS.kind, TesterKind.MP4.kind, TesterKind.MP3.kind ->
+        TesterKind.M3U.kind, TesterKind.HLS.kind, TesterKind.DASH.kind, TesterKind.TS.kind,
+        TesterKind.MP4.kind, TesterKind.MP3.kind ->
             DirectStreamTesterScreen(title, onBack, onPlayUrl)
         else -> SimpleTesterScreen(kind, title, onBack)
     }

@@ -61,20 +61,27 @@ import androidx.media3.common.Player
 import androidx.media3.ui.PlayerView
 import com.kafi.iptv.R
 import com.kafi.iptv.data.local.entity.ChannelEntity
+import com.kafi.iptv.data.prefs.AppSettings
+import com.kafi.iptv.data.remote.MacPortalClient
 import com.kafi.iptv.di.AppContainer
 import com.kafi.iptv.di.appContainer
 import com.kafi.iptv.player.PlayerController
-import com.kafi.iptv.player.StreamKind
+import com.kafi.iptv.player.sniffMimeType
 import com.kafi.iptv.ui.components.ChannelListItem
 import com.kafi.iptv.ui.components.ErrorState
 import com.kafi.iptv.ui.components.SectionHeader
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PlayerViewModel(
@@ -86,6 +93,10 @@ class PlayerViewModel(
     private val repo = container.playlistRepository
     private val favoriteRepo = container.favoriteRepository
     private val historyRepo = container.historyRepository
+    private val settingsRepo = container.settingsRepository
+
+    @Volatile
+    private var currentSettings = AppSettings()
 
     val controller = PlayerController(container.appContext)
 
@@ -97,6 +108,9 @@ class PlayerViewModel(
     val alternatives = MutableStateFlow<List<ChannelEntity>>(emptyList())
 
     private var siblings: List<ChannelEntity> = emptyList()
+    private var playJob: Job? = null
+    private var reconnectJob: Job? = null
+    private var reconnectAttempts = 0
 
     val isFavorite = current
         .flatMapLatest { c -> if (c == null) flowOf(false) else favoriteRepo.observeIsFavorite(c.stableId) }
@@ -107,8 +121,24 @@ class PlayerViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     init {
+        viewModelScope.launch {
+            settingsRepo.settings.collect { s ->
+                currentSettings = s
+                controller.forceSoftwareDecoding = !s.hardwareDecoder
+            }
+        }
         controller.player.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
+                val s = currentSettings
+                if (s.autoReconnect && reconnectAttempts < MAX_RECONNECT_ATTEMPTS) {
+                    reconnectAttempts++
+                    reconnectJob?.cancel()
+                    reconnectJob = viewModelScope.launch {
+                        delay(RECONNECT_DELAY_MS)
+                        controller.retry(startPlaying = currentSettings.autoPlay)
+                    }
+                    return
+                }
                 playbackError.value = true
                 val c = current.value ?: return
                 viewModelScope.launch {
@@ -116,8 +146,12 @@ class PlayerViewModel(
                 }
             }
             override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_READY) {
+                    reconnectAttempts = 0
+                    reconnectJob?.cancel()
+                    alternatives.value = emptyList()
+                }
                 if (state == Player.STATE_READY || state == Player.STATE_BUFFERING) playbackError.value = false
-                if (state == Player.STATE_READY) alternatives.value = emptyList()
             }
         })
         viewModelScope.launch {
@@ -154,7 +188,11 @@ class PlayerViewModel(
         playAt((position.value - 1).coerceAtLeast(0))
     }
 
-    fun retry() { playbackError.value = false; controller.retry() }
+    fun retry() {
+        playbackError.value = false
+        reconnectAttempts = 0
+        playAt(position.value)
+    }
 
     fun toggleFavorite() {
         val c = current.value ?: return
@@ -166,13 +204,55 @@ class PlayerViewModel(
         position.value = index
         playbackError.value = false
         alternatives.value = emptyList()
+        reconnectAttempts = 0
+        reconnectJob?.cancel()
         current.value = c
-        controller.play(c.streamUrl, c.userAgent, c.referer, StreamKind.detect(c.streamUrl).mimeType)
-        viewModelScope.launch { historyRepo.record(c) }
+        playJob?.cancel()
+        playJob = viewModelScope.launch {
+            val s = settingsRepo.settings.first()
+            val url = resolvePlayableUrl(c)
+            val mime = sniffMimeType(url, c.userAgent, c.referer)
+            controller.play(url, c.userAgent, c.referer, mime, startPlaying = s.autoPlay)
+            if (s.rememberLastChannel) historyRepo.record(c, maxEntries = s.historyLimit)
+        }
+    }
+
+    /**
+     * MAC portal channels keep a Stalker `cmd` (e.g. `http://localhost/ch/123_`)
+     * until create_link resolves it. Resolve lazily here when the stored URL is
+     * still a local command, so playback works even if import-time resolution
+     * failed or the link expired.
+     */
+    private suspend fun resolvePlayableUrl(c: ChannelEntity): String {
+        val url = c.streamUrl
+        val unresolved = url.contains("localhost", ignoreCase = true) ||
+            url.startsWith("ffrt", ignoreCase = true) ||
+            url.startsWith("ffmpeg", ignoreCase = true)
+        if (!unresolved) return url
+        val attrs = runCatching { JSONObject(c.extraAttrs.orEmpty()) }.getOrNull() ?: return url
+        val portal = attrs.optString("portal")
+        val mac = attrs.optString("mac")
+        val cmd = attrs.optString("cmd").ifBlank { url }
+        if (portal.isBlank() || mac.isBlank()) return url
+        val type = when (c.contentType.uppercase()) {
+            "VOD" -> "vod"
+            "SERIES" -> "series"
+            else -> "itv"
+        }
+        return runCatching { MacPortalClient.resolveStream(portal, mac, cmd, type) }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: url
     }
 
     override fun onCleared() {
+        reconnectJob?.cancel()
         controller.release()
+    }
+
+    private companion object {
+        const val MAX_RECONNECT_ATTEMPTS = 3
+        const val RECONNECT_DELAY_MS = 1500L
     }
 }
 

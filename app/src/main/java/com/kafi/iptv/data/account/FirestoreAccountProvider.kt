@@ -7,10 +7,15 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.ListenerRegistration
 import com.kafi.iptv.data.model.AccountTier
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Reads the account trust tier from `accounts/{uid}` in Firestore. The tier is
@@ -38,6 +43,8 @@ class FirestoreAccountProvider : AccountProvider {
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
     private var registration: ListenerRegistration? = null
+    private val observeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val observeGeneration = AtomicInteger(0)
 
     private fun applySnapshot(snap: DocumentSnapshot) {
         _tier.value = AccountTier.fromName(snap.getString("tier"))
@@ -54,20 +61,29 @@ class FirestoreAccountProvider : AccountProvider {
      * gated screen.
      */
     fun startObserving() {
-        val uid = runCatching { FirebaseAuth.getInstance().currentUser?.uid }.getOrNull()
         stopObserving()
-        if (uid.isNullOrBlank()) return
-        registration = runCatching {
-            FirebaseFirestore.getInstance()
-                .collection(COLLECTION)
-                .document(uid)
-                .addSnapshotListener { snap, err ->
-                    if (err == null && snap != null && snap.exists()) applySnapshot(snap)
-                }
-        }.getOrNull()
+        val generation = observeGeneration.incrementAndGet()
+        observeScope.launch {
+            val uid = runCatching { FirebaseAuth.getInstance().currentUser?.uid }.getOrNull()
+            if (uid.isNullOrBlank()) return@launch
+            val reg = runCatching {
+                FirebaseFirestore.getInstance()
+                    .collection(COLLECTION)
+                    .document(uid)
+                    .addSnapshotListener { snap, err ->
+                        if (err == null && snap != null && snap.exists()) applySnapshot(snap)
+                    }
+            }.getOrNull() ?: return@launch
+            if (observeGeneration.get() != generation) {
+                runCatching { reg.remove() }
+            } else {
+                registration = reg
+            }
+        }
     }
 
     fun stopObserving() {
+        observeGeneration.incrementAndGet()
         registration?.remove()
         registration = null
     }

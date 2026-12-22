@@ -17,6 +17,14 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    # Release signing is optional: set these repo secrets to also produce a
+    # signed release APK. Secrets: RELEASE_KEYSTORE_BASE64 (base64 of the JKS),
+    # RELEASE_STORE_PASSWORD, RELEASE_KEY_ALIAS, RELEASE_KEY_PASSWORD.
+    env:
+      RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+      RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+      RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+      RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -72,6 +80,25 @@ jobs:
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
+      # ---- Signed release build (only when the release signing secrets exist) --
+      - name: Decode release keystore
+        if: env.RELEASE_KEYSTORE_BASE64 != ''
+        run: |
+          echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          echo "RELEASE_KEYSTORE_PATH=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+
+      - name: Build release APK (minified, signed)
+        if: env.RELEASE_KEYSTORE_BASE64 != ''
+        run: ./gradlew assembleRelease --stacktrace --no-daemon
+
+      - name: Upload release APK
+        if: env.RELEASE_KEYSTORE_BASE64 != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: kafi-iptv-release-apk
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
       # Gradle names the output app-debug.apk; the release asset (and therefore
       # the direct URL) needs a stable, descriptive name.
       - name: Stage APK under a stable name
@@ -93,12 +120,17 @@ jobs:
             Auto-built from `${{ github.sha }}` ([run](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }})).
 
             Included in this build:
-            - Hardened Firestore rules (no wildcard admin rule; owners can only request verification, grants stay admin-only)
-            - Verification requests auto-create the account doc and are race-safe; admin panel reloads requests live
-            - Cloud backup/restore gated to APPROVED accounts; restore dedupes and reports partial failures
-            - MAC Portal add/append validation + cleanup on failure
-            - Player error recovery (previous/next/retry) and stream MIME detection
-            - Admin panel: login gate fix, Pending Requests view with approve/dismiss, App control save fix
+            - MAC Portal: token auth on every Stalker API call, lazy create_link resolution, `*` genre fallback, clear error on empty portal, refresh can no longer wipe channels
+            - DASH (.mpd): index imports, MIME sniffing and a dedicated DASH tester tile
+            - WorkManager auto-update re-enabled (lazy init via Configuration.Provider)
+            - Release build: R8 minify + resource shrink; signed release APK when repo secrets are set
+            - Player settings now live: auto-play, software/hardware decoder, auto-reconnect (3 retries), remember-last-channel + history limit
+            - Opening .m3u/.m3u8 files from other apps auto-imports them
+            - Playlist-scoped stable-id lookups for favorites/history; full-field refresh diff; unique duplicated channels
+            - 32 MB caps on playlist downloads; PBKDF2 120k hashes (legacy auto-upgrade) + constant-time compare
+            - Firestore rules: users/{uid} cloud data restricted to APPROVED accounts and admins
+            - Stream Finder WebView hardening; update-URL scheme validation
+            - Android backup disabled; vault/auth prefs excluded from transfer
 
             Direct download (no login needed, resumable):
             https://github.com/${{ github.repository }}/releases/download/apk-latest/kafi-iptv-debug.apk

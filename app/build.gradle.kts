@@ -14,8 +14,8 @@ android {
         applicationId = "com.kcode.kafi.dev.bd.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.2"
+        versionCode = 4
+        versionName = "1.3"
         vectorDrawables { useSupportLibrary = true }
     }
 
@@ -23,12 +23,25 @@ android {
     // the same signing certificate. Google Sign-in / Firebase SHA-1 registration
     // needs a stable fingerprint — the randomly generated per-run debug key does
     // not provide one. This key signs debug builds only.
+    // Release signing is supplied by CI via environment variables (kept out of
+    // the repo). Without them `assembleRelease` produces an unsigned APK.
+    val releaseStorePath = System.getenv("RELEASE_KEYSTORE_PATH")
+    val hasReleaseSigning = !releaseStorePath.isNullOrBlank() && file(releaseStorePath).exists()
+
     signingConfigs {
         create("ciDebug") {
             storeFile = file("ci-debug.keystore")
             storePassword = "android"
             keyAlias = "kafici"
             keyPassword = "android"
+        }
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseStorePath)
+                storePassword = System.getenv("RELEASE_STORE_PASSWORD")
+                keyAlias = System.getenv("RELEASE_KEY_ALIAS")
+                keyPassword = System.getenv("RELEASE_KEY_PASSWORD")
+            }
         }
     }
 
@@ -38,11 +51,13 @@ android {
             signingConfig = signingConfigs.getByName("ciDebug")
         }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            signingConfigs.findByName("release")?.let { signingConfig = it }
         }
     }
 

@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Kept for reference/older devices; cloud backup is disabled in the manifest.
+     Secret material (Keystore-wrapped credentials, local password hashes) must
+     never leave the device, even though it is encrypted/hashed. -->
 <full-backup-content>
     <include domain="database" path="." />
-    <include domain="sharedpref" path="." />
-    <exclude domain="sharedpref" path="secure_prefs.xml" />
+    <exclude domain="sharedpref" path="kafi_secure_vault.xml" />
+    <exclude domain="sharedpref" path="kafi_local_auth.xml" />
 </full-backup-content>

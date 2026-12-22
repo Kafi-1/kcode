@@ -34,6 +34,9 @@ interface ChannelDao {
     @Query("SELECT * FROM channels WHERE stableId = :stableId LIMIT 1")
     suspend fun getByStableId(stableId: String): ChannelEntity?
 
+    @Query("SELECT * FROM channels WHERE playlistId = :playlistId AND stableId = :stableId LIMIT 1")
+    suspend fun getByStableIdInPlaylist(playlistId: Long, stableId: String): ChannelEntity?
+
     @Query("SELECT * FROM channels WHERE id IN (:ids)")
     suspend fun getByIds(ids: List<Long>): List<ChannelEntity>
 

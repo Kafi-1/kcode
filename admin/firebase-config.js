@@ -16,4 +16,4 @@ export const firebaseConfig = {
 // Admin allowlist — the email(s) allowed to sign in to this panel and manage users.
 // IMPORTANT: this list is for the UI only. The real, server-side gate is
 // firestore.rules — the SAME email must be listed there, or Firestore will deny.
-export const ADMIN_EMAILS = ["REPLACE_WITH_ADMIN_EMAIL"];
+export const ADMIN_EMAILS = ["me@kafi.dev.bd"];

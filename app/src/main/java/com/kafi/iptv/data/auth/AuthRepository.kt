@@ -13,6 +13,8 @@ import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.UserProfileChangeRequest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -88,7 +90,7 @@ class AuthRepository(private val context: Context) {
     suspend fun signInWithEmail(email: String, password: String): Result<AuthUser> {
         val e = email.trim()
         if (e.isBlank()) return fail("Enter your email address.")
-        val localResult = local.signIn(e, password)
+        val localResult = withContext(Dispatchers.Default) { local.signIn(e, password) }
         if (localResult.isSuccess) {
             val localUser = localResult.getOrThrow()
             _state.value = localUser
@@ -110,7 +112,7 @@ class AuthRepository(private val context: Context) {
         val e = email.trim()
         if (e.isBlank() || !e.contains("@")) return fail("Enter a valid email address.")
         if (password.length < 6) return fail("Password must be at least 6 characters.")
-        val result = local.register(e, password, name)
+        val result = withContext(Dispatchers.Default) { local.register(e, password, name) }
         result.onSuccess { _state.value = it }
         if (result.isSuccess) ensureCloudSession(e, password, name)
         return result
@@ -132,7 +134,7 @@ class AuthRepository(private val context: Context) {
         val e = email.trim()
         if (e.isBlank() || !e.contains("@")) return fail("Enter a valid email address.")
         if (password.length < 6) return fail("Password must be at least 6 characters.")
-        val result = local.link(e, password, name)
+        val result = withContext(Dispatchers.Default) { local.link(e, password, name) }
         result.onSuccess { _state.value = it }
         if (result.isSuccess) {
             val linked = runCatching {

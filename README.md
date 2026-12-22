@@ -8,11 +8,15 @@ ExoPlayer.
 
 ## Features
 
-- **Player** — Media3 (ExoPlayer) with HLS, HTTP(S) and MPEG-TS support, per-channel
-  User-Agent / Referer headers, retry on error, previous/next channel, favorite,
-  copy link and share.
+- **Player** — Media3 (ExoPlayer) with HLS, DASH (.mpd), HTTP(S) and MPEG-TS support,
+  per-channel User-Agent / Referer headers, optional software decoding, auto-reconnect
+  (up to 3 attempts), auto-play / remember-last-channel toggles, retry on error,
+  previous/next channel, favorite, copy link and share.
 - **Playlist import** — local file (Storage Access Framework), M3U/M3U8 or JSON URL,
-  Xtream Codes API, or an empty custom playlist.
+  Xtream Codes API, MAC Portal (Stalker), an index/directory URL, an empty custom
+  playlist, or an `.m3u`/`.m3u8` file opened from another app (`ACTION_VIEW`
+  auto-imports it). MAC portal streams are resolved lazily (create_link) at play
+  time, so imports are fast and links never go stale.
 - **Tolerant M3U parser** — handles `#EXTINF`, `#EXTGRP`, `#EXTVLCOPT`
   (`http-user-agent`, `http-referrer`) and unknown attributes, off the main thread.
 - **M3U editor** — add / edit / duplicate / delete channels, multi-select with bulk
@@ -66,6 +70,20 @@ The built APK path inside the workspace is:
 app/build/outputs/apk/debug/app-debug.apk
 ```
 
+### Signed release build (optional)
+
+The debug APK is built on every push. To also get a minified, signed release
+APK, add these repository secrets (Settings → Secrets and variables → Actions):
+
+- `RELEASE_KEYSTORE_BASE64` — base64 of your release JKS (`base64 -w0 release.jks`)
+- `RELEASE_STORE_PASSWORD`
+- `RELEASE_KEY_ALIAS`
+- `RELEASE_KEY_PASSWORD`
+
+The workflow decodes the keystore to a temp file, runs `./gradlew assembleRelease`
+and uploads the `kafi-iptv-release-apk` artifact. Release builds enable R8
+minification + resource shrinking (`app/proguard-rules.pro`).
+
 ### Building locally (if you have the Android SDK)
 
 ```
@@ -111,8 +129,15 @@ Compose BOM 2024.10.01.
   decompressed.
 - Xtream live stream URLs are built as `…/live/<user>/<pass>/<id>.m3u8`; switch the
   extension to `.ts` in `XtreamClient` if your provider requires it.
-- Credentials (Xtream username/password) are stored in the local Room database and
-  are never logged.
+- Credentials (Xtream password, portal MAC) live in the Android-Keystore-backed
+  `CredentialVault` and are never logged. APPROVED accounts may sync playlist
+  headers — credentials included, plaintext — to `users/{uid}` in Firestore for
+  cloud backup; rules allow that data only for the owner and admins.
+- Android auto-backup is disabled (`allowBackup="false"`, device-transfer rules
+  in `res/xml/data_extraction_rules.xml` exclude the vault and local password
+  hashes), so secrets never leave the device via Google backup.
+- Cleartext HTTP is allowed because many IPTV/Stalker endpoints are HTTP-only and
+  the URLs are user-supplied.
 - Android TV / leanback is declared in the manifest; the touch UI is D-pad
   navigable but not separately optimized for TV.
 - The first CI build is the real compile check — this project was authored without a

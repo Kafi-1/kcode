@@ -57,8 +57,12 @@ class PlaylistRepository(
 
     suspend fun getPlaylist(id: Long): PlaylistEntity? = playlistDao.getById(id)
     suspend fun getChannel(id: Long): ChannelEntity? = channelDao.getById(id)
-    suspend fun findChannelByStableId(stableId: String): ChannelEntity? =
-        channelDao.getByStableId(stableId)
+    suspend fun findChannelByStableId(stableId: String, playlistId: Long? = null): ChannelEntity? {
+        if (playlistId != null) {
+            channelDao.getByStableIdInPlaylist(playlistId, stableId)?.let { return it }
+        }
+        return channelDao.getByStableId(stableId)
+    }
     suspend fun getPlayableChannels(playlistId: Long): List<ChannelEntity> =
         channelDao.getPlayableForPlaylist(playlistId)
 
@@ -75,8 +79,36 @@ class PlaylistRepository(
             .distinctBy { it.playlistId }
 
     /** Quick live/down probe for a single channel. */
-    suspend fun isChannelLive(channel: ChannelEntity): Boolean =
-        HttpClientProvider.isReachable(channel.streamUrl, channel.userAgent, channel.referer)
+    suspend fun isChannelLive(channel: ChannelEntity): Boolean {
+        val url = resolvePlayableUrl(channel)
+        return HttpClientProvider.isReachable(url, channel.userAgent, channel.referer)
+    }
+
+    /**
+     * MAC portal channels keep a Stalker `cmd` until create_link resolves it at
+     * play time; resolve it here too so status probes hit the real stream.
+     */
+    private suspend fun resolvePlayableUrl(channel: ChannelEntity): String {
+        val url = channel.streamUrl
+        val unresolved = url.contains("localhost", ignoreCase = true) ||
+            url.startsWith("ffrt", ignoreCase = true) ||
+            url.startsWith("ffmpeg", ignoreCase = true)
+        if (!unresolved) return url
+        val attrs = runCatching { JSONObject(channel.extraAttrs.orEmpty()) }.getOrNull() ?: return url
+        val portal = attrs.optString("portal")
+        val mac = attrs.optString("mac")
+        val cmd = attrs.optString("cmd").ifBlank { url }
+        if (portal.isBlank() || mac.isBlank()) return url
+        val type = when (channel.contentType.uppercase()) {
+            "VOD" -> "vod"
+            "SERIES" -> "series"
+            else -> "itv"
+        }
+        return runCatching { MacPortalClient.resolveStream(portal, mac, cmd, type) }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: url
+    }
 
     /**
      * Probes many channels with bounded concurrency (default 20 sockets at a
@@ -195,6 +227,9 @@ class PlaylistRepository(
             error("Enter a valid MAC address (e.g. 00:1A:79:AA:BB:CC)")
         }
         val parsed = MacPortalClient.fetchChannels(cleanPortal, normalizedMac)
+        if (parsed.isEmpty()) {
+            error("No channels found — check that the MAC is authorized on this portal and the URL is correct")
+        }
         val id = playlistDao.insert(
             PlaylistEntity(
                 name = name,
@@ -290,6 +325,9 @@ class PlaylistRepository(
                 error("Enter a valid MAC address (e.g. 00:1A:79:AA:BB:CC)")
             }
             val parsed = MacPortalClient.fetchChannels(cleanPortal, normalizedMac)
+            if (parsed.isEmpty()) {
+                error("No channels found — check that the MAC is authorized on this portal and the URL is correct")
+            }
             val added = appendChannels(playlistId, parsed)
             vault.put(macKey(playlistId), normalizedMac)
             added
@@ -333,6 +371,11 @@ class PlaylistRepository(
                 0, 0, 0, channelDao.countForPlaylist(playlistId)
             )
         }
+        // An empty response (portal hiccup, expired account, empty provider)
+        // must never wipe the channels the user already has.
+        if (parsed.isEmpty()) {
+            return@withContext ImportResult(0, 0, 0, channelDao.countForPlaylist(playlistId))
+        }
         applyDiff(playlistId, parsed)
     }
 
@@ -353,12 +396,22 @@ class PlaylistRepository(
         for (sid in incoming.keys.intersect(existing.keys)) {
             val old = existing.getValue(sid)
             val new = incoming.getValue(sid)
+            val extras = new.extraAttrs - "contentType"
+            val extra = if (extras.isEmpty()) null else JSONObject(extras).toString()
             val merged = old.copy(
                 name = new.name,
                 streamUrl = new.streamUrl,
                 logoUrl = new.logoUrl ?: old.logoUrl,
                 category = new.category ?: old.category,
-                tvgName = new.tvgName ?: old.tvgName
+                tvgId = new.tvgId ?: old.tvgId,
+                tvgName = new.tvgName ?: old.tvgName,
+                tvgCountry = new.tvgCountry ?: old.tvgCountry,
+                tvgLanguage = new.tvgLanguage ?: old.tvgLanguage,
+                channelNumber = new.channelNumber ?: old.channelNumber,
+                userAgent = new.userAgent ?: old.userAgent,
+                referer = new.referer ?: old.referer,
+                extraAttrs = extra ?: old.extraAttrs,
+                contentType = new.extraAttrs["contentType"] ?: old.contentType
             )
             if (merged != old) {
                 channelDao.update(merged)
@@ -457,8 +510,18 @@ class PlaylistRepository(
     }
 
     suspend fun duplicateChannel(channel: ChannelEntity): Long {
-        val copy = channel.copy(id = 0, name = channel.name + " (copy)")
-        return channelDao.insert(copy)
+        val copy = channel.copy(
+            id = 0,
+            name = channel.name + " (copy)",
+            stableId = "copy:${java.util.UUID.randomUUID()}"
+        )
+        val id = channelDao.insert(copy)
+        playlistDao.updateCount(
+            channel.playlistId,
+            channelDao.countForPlaylist(channel.playlistId),
+            System.currentTimeMillis()
+        )
+        return id
     }
 
     /** Copies channels (by id) into another playlist, e.g. a custom one. */

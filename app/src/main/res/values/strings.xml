@@ -217,6 +217,12 @@
     <string name="finder_reachable">Reachable</string>
     <string name="finder_unreachable">Unreachable</string>
     <string name="finder_no_match">No streams match this filter.</string>
+    <string name="finder_search_hint">Search streams…</string>
+    <string name="finder_dash_manifest">DASH manifest</string>
+    <string name="finder_representations">Representations (%1$d)</string>
+    <string name="finder_templates">Segment templates (%1$d)</string>
+    <string name="finder_headers">%1$d request headers</string>
+    <string name="finder_copy_hint">Tap a link to copy</string>
 
     <!-- Account / profile -->
     <string name="profile">Profile</string>

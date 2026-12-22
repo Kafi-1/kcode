@@ -29,7 +29,7 @@ class AutoUpdateWorker(
                     .filter { it.enabled && it.type.isRemote }
                     .forEach { runCatching { repo.refresh(it.id) } }
                 onOpenOnly -> repo.allPlaylists()
-                    .filter { it.enabled && it.autoUpdateMode == AutoUpdateMode.ON_OPEN }
+                    .filter { it.enabled && it.type.isRemote && it.autoUpdateMode == AutoUpdateMode.ON_OPEN }
                     .forEach { runCatching { repo.refresh(it.id) } }
                 else -> {
                     val now = System.currentTimeMillis()

@@ -42,6 +42,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,7 +65,9 @@ import androidx.media3.ui.PlayerView
 import com.kafi.iptv.R
 import com.kafi.iptv.player.PlayerController
 import com.kafi.iptv.player.StreamKind
+import com.kafi.iptv.player.sniffMimeType
 import com.kafi.iptv.ui.player.PlayerOverlay
+import kotlinx.coroutines.launch
 
 @OptIn(UnstableApi::class)
 @androidx.compose.material3.ExperimentalMaterial3Api
@@ -86,6 +89,7 @@ fun DirectUrlTesterScreen(onBack: () -> Unit, initialUrl: String = "") {
     var queueIndex by remember { mutableStateOf(0) }
 
     val controller = remember { PlayerController(context) }
+    val scope = rememberCoroutineScope()
 
     fun summarizeTracks(tracks: Tracks): String {
         val types = linkedSetOf<String>()
@@ -138,9 +142,14 @@ fun DirectUrlTesterScreen(onBack: () -> Unit, initialUrl: String = "") {
         if (url.isBlank()) return
         errorText = null
         trackInfo = "Loading…"
-        val kind = StreamKind.detect(url.trim())
+        val target = url.trim()
+        val kind = StreamKind.detect(target)
         kindLabel = kind.label
-        controller.play(url.trim(), mimeType = kind.mimeType)
+        scope.launch {
+            val mime = sniffMimeType(target)
+            kindLabel = StreamKind.labelFor(mime ?: kind.mimeType)
+            controller.play(target, mimeType = mime ?: kind.mimeType)
+        }
     }
 
     fun loadQueue() {

@@ -15,7 +15,7 @@ Open `admin/firebase-config.js` and replace the two placeholders:
 | Placeholder | Where to get it |
 |---|---|
 | `appId: "REPLACE_WITH_WEB_APP_ID"` | Firebase Console → Project settings → General → Your apps → **Add app → Web (`</>`)** → copy the `appId` (`1:871463061894:web:…`) |
-| `ADMIN_EMAILS: ["REPLACE_WITH_ADMIN_EMAIL"]` | The email you'll sign in with (must be an existing Firebase Auth user) |
+| `ADMIN_EMAILS` | Already set to `me@kafi.dev.bd` (matches `isAdminEmail()` in the rules). Change both lists together if you switch admins. |
 
 > The admin email must **also** be added to the `isAdminEmail()` allowlist in
 > `firebase/firestore.rules`. If the two lists don't match, sign-in succeeds but

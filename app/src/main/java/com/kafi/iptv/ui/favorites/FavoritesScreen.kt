@@ -42,8 +42,8 @@ class FavoritesViewModel(private val container: AppContainer) : ViewModel() {
     val favorites = container.favoriteRepository.observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    fun resolveAndPlay(stableId: String, onPlay: (Long, Long) -> Unit) = viewModelScope.launch {
-        repo.findChannelByStableId(stableId)?.let { onPlay(it.id, it.playlistId) }
+    fun resolveAndPlay(stableId: String, playlistId: Long, onPlay: (Long, Long) -> Unit) = viewModelScope.launch {
+        repo.findChannelByStableId(stableId, playlistId)?.let { onPlay(it.id, it.playlistId) }
     }
 }
 
@@ -93,7 +93,7 @@ fun FavoritesScreen(
                     name = fav.channelName,
                     category = fav.category,
                     logoUrl = fav.logoUrl,
-                    onClick = { vm.resolveAndPlay(fav.stableId, onPlay) }
+                    onClick = { vm.resolveAndPlay(fav.stableId, fav.playlistId, onPlay) }
                 )
             }
         }

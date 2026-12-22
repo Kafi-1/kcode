@@ -1,7 +1,9 @@
 package com.kafi.iptv.data.auth
 
 import android.content.Context
+import android.os.Build
 import android.util.Base64
+import java.security.MessageDigest
 import java.security.SecureRandom
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
@@ -38,7 +40,7 @@ class LocalAuthStore(context: Context) {
         val salt = newSalt()
         val cleanName = name?.trim()?.takeIf { it.isNotEmpty() }
         val editor = prefs.edit()
-            .putString(acctKey(key), salt + ":" + hash(password, salt))
+            .putString(acctKey(key), encodeHash(password, salt))
             .putString(emailKey(key), email.trim())
         cleanName?.let { editor.putString(nameKey(key), it) }
         editor.apply()
@@ -51,10 +53,12 @@ class LocalAuthStore(context: Context) {
         val key = email.trim().lowercase()
         val stored = prefs.getString(acctKey(key), null)
             ?: return Result.failure(IllegalStateException("No account exists for that email — register first."))
-        val salt = stored.substringBefore(':')
-        val expected = stored.substringAfter(':', "")
-        if (hash(password, salt) != expected) {
+        if (!verify(password, stored)) {
             return Result.failure(IllegalStateException("Wrong email or password."))
+        }
+        if (!stored.startsWith("$FORMAT_V2:")) {
+            // Transparently upgrade legacy hashes on successful sign-in.
+            prefs.edit().putString(acctKey(key), encodeHash(password, newSalt())).apply()
         }
         val display = prefs.getString(emailKey(key), email.trim()) ?: email.trim()
         val name = prefs.getString(nameKey(key), null)?.takeIf { it.isNotBlank() }
@@ -98,9 +102,45 @@ class LocalAuthStore(context: Context) {
         return Base64.encodeToString(bytes, Base64.NO_WRAP)
     }
 
-    private fun hash(password: String, salt: String): String {
-        val spec = PBEKeySpec(password.toCharArray(), Base64.decode(salt, Base64.NO_WRAP), 12000, 256)
-        val key = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA1").generateSecret(spec)
+    private fun preferredAlgorithm(): String =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) "PBKDF2WithHmacSHA256"
+        else LEGACY_ALGORITHM
+
+    private fun encodeHash(password: String, salt: String): String {
+        val algorithm = preferredAlgorithm()
+        val digest = hash(password, salt, ITERATIONS, algorithm)
+        return "$FORMAT_V2:$algorithm:$ITERATIONS:$salt:$digest"
+    }
+
+    private fun verify(password: String, stored: String): Boolean {
+        val parts = stored.split(':')
+        if (parts.size == 5 && parts[0] == FORMAT_V2) {
+            val iterations = parts[2].toIntOrNull() ?: return false
+            if (iterations !in 1..10_000_000) return false
+            val actual = runCatching {
+                hash(password, parts[3], iterations, parts[1])
+            }.getOrNull() ?: return false
+            return MessageDigest.isEqual(
+                actual.toByteArray(Charsets.UTF_8),
+                parts[4].toByteArray(Charsets.UTF_8)
+            )
+        }
+        // Legacy format: "salt:hash" (PBKDF2WithHmacSHA1, 12000 iterations).
+        val salt = stored.substringBefore(':')
+        val expected = stored.substringAfter(':', "")
+        if (salt.isEmpty() || expected.isEmpty()) return false
+        val actual = runCatching {
+            hash(password, salt, LEGACY_ITERATIONS, LEGACY_ALGORITHM)
+        }.getOrNull() ?: return false
+        return MessageDigest.isEqual(
+            actual.toByteArray(Charsets.UTF_8),
+            expected.toByteArray(Charsets.UTF_8)
+        )
+    }
+
+    private fun hash(password: String, salt: String, iterations: Int, algorithm: String): String {
+        val spec = PBEKeySpec(password.toCharArray(), Base64.decode(salt, Base64.NO_WRAP), iterations, 256)
+        val key = SecretKeyFactory.getInstance(algorithm).generateSecret(spec)
         return Base64.encodeToString(key.encoded, Base64.NO_WRAP)
     }
 
@@ -120,5 +160,9 @@ class LocalAuthStore(context: Context) {
         const val KEY_EMAIL = "session_email"
         const val KEY_ANON = "session_anon"
         const val KEY_NAME = "session_name"
+        const val FORMAT_V2 = "v2"
+        const val ITERATIONS = 120_000
+        const val LEGACY_ITERATIONS = 12_000
+        const val LEGACY_ALGORITHM = "PBKDF2WithHmacSHA1"
     }
 }

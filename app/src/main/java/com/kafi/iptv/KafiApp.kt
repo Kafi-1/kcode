@@ -2,6 +2,7 @@ package com.kafi.iptv
 
 import android.app.Application
 import android.content.pm.ApplicationInfo
+import androidx.work.Configuration
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
 import com.google.firebase.appcheck.playintegrity.PlayIntegrityAppCheckProviderFactory
@@ -13,25 +14,46 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 
-class KafiApp : Application() {
+class KafiApp : Application(), Configuration.Provider {
 
     lateinit var container: AppContainer
         private set
+
+    // WorkManager's startup initializer is disabled in the manifest (see
+    // AndroidManifest.xml). Implementing Configuration.Provider makes
+    // WorkManager.getInstance() lazily initialize on first use instead of
+    // throwing IllegalStateException.
+    override val workManagerConfiguration: Configuration
+        get() = Configuration.Builder().build()
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
-        initAppCheck()
+
+        // Everything below runs off the main thread so the first frame paints
+        // immediately: Firebase/App Check, WorkManager and the initial Firestore
+        // work were all stalling cold start before.
+        appScope.launch { initAppCheck() }
 
         // One-time: move any legacy plaintext provider passwords into the vault.
-        appScope.launch { container.playlistRepository.migrateLegacySecretsIfNeeded() }
+        appScope.launch { runCatching { container.playlistRepository.migrateLegacySecretsIfNeeded() } }
+
+        // Fetch the admin app config ASAP so a forced update blocks the UI even on
+        // a cold start; also re-checked on every foreground resume.
+        appScope.launch { container.remoteConfigRepository.refresh() }
 
         // Background playlist auto-update: register the periodic job and run the
-        // "on app open" refresh once per launch.
-        AutoUpdateScheduler.schedulePeriodic(this)
-        AutoUpdateScheduler.refreshOnOpen(this)
+        // "on app open" refresh once per launch. Skipped when the cached config
+        // already forces an update, so a frozen app stays idle.
+        appScope.launch {
+            if (container.remoteConfigRepository.isBlockedNow()) return@launch
+            runCatching {
+                AutoUpdateScheduler.schedulePeriodic(this@KafiApp)
+                AutoUpdateScheduler.refreshOnOpen(this@KafiApp)
+            }
+        }
 
         // Keep the account tier in sync with auth: create the account doc on
         // first sign-in and refresh the tier whenever auth state changes.

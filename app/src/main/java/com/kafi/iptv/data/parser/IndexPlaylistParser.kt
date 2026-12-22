@@ -15,7 +15,7 @@ import com.kafi.iptv.data.model.ParsedChannel
 object IndexPlaylistParser {
 
     private val MEDIA_EXT = Regex(
-        "https?://[^\\s\"'<>()]+\\.(?:m3u8|m3u|ts|mp4|mkv|avi|mov)(?:\\?[^\\s\"'<>()]*)?",
+        "https?://[^\\s\"'<>()]+\\.(?:m3u8|m3u|mpd|ts|mp4|m4v|mkv|avi|mov|webm)(?:\\?[^\\s\"'<>()]*)?",
         RegexOption.IGNORE_CASE
     )
 

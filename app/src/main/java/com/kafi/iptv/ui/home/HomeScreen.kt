@@ -161,9 +161,9 @@ fun HomeScreen(
         message?.let { snackbar.showSnackbar(it); vm.clearMessage() }
     }
 
-    fun playByStableId(stableId: String) {
+    fun playByStableId(stableId: String, playlistId: Long? = null) {
         scope.launch {
-            container.playlistRepository.findChannelByStableId(stableId)?.let {
+            container.playlistRepository.findChannelByStableId(stableId, playlistId)?.let {
                 onPlay(it.id, it.playlistId)
             }
         }
@@ -219,11 +219,11 @@ fun HomeScreen(
         ) {
             if (history.isNotEmpty()) {
                 item { SectionHeader(stringResource(R.string.continue_watching)) }
-                item { HistoryRow(history) { playByStableId(it.stableId) } }
+                item { HistoryRow(history) { playByStableId(it.stableId, it.playlistId) } }
             }
             if (favorites.isNotEmpty()) {
                 item { SectionHeader(stringResource(R.string.favorites)) }
-                item { FavoriteRow(favorites) { playByStableId(it.stableId) } }
+                item { FavoriteRow(favorites) { playByStableId(it.stableId, it.playlistId) } }
             }
             item { SectionHeader(stringResource(R.string.live_tv)) }
             items(playlists, key = { it.id }) { playlist ->

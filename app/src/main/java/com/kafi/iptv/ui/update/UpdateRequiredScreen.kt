@@ -15,7 +15,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -29,8 +31,20 @@ import androidx.compose.ui.unit.dp
  * build is below the required versionCode. The rest of the app is unreachable.
  */
 @Composable
-fun UpdateRequiredScreen(message: String, updateUrl: String, installedVersion: String) {
+fun UpdateRequiredScreen(
+    message: String,
+    updateUrl: String,
+    installedVersion: String,
+    requiredVersion: String = "",
+    onRecheck: (() -> Unit)? = null
+) {
     val context = LocalContext.current
+    // The URL comes from remote config; only web links are ever opened, so a
+    // tampered value can't fire arbitrary intents (intent://, market://, ...).
+    val safeUpdateUri = remember(updateUrl) {
+        runCatching { Uri.parse(updateUrl) }.getOrNull()
+            ?.takeIf { it.scheme?.lowercase() in setOf("http", "https") }
+    }
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -69,21 +83,35 @@ fun UpdateRequiredScreen(message: String, updateUrl: String, installedVersion: S
                 textAlign = TextAlign.Center
             )
             Spacer(Modifier.height(4.dp))
-            if (updateUrl.isNotBlank()) {
+            if (safeUpdateUri != null) {
                 Button(onClick = {
                     runCatching {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(updateUrl)))
+                        context.startActivity(Intent(Intent.ACTION_VIEW, safeUpdateUri))
                     }
                 }) {
                     Text("Update now")
                 }
-            }
-            if (installedVersion.isNotBlank()) {
+            } else {
                 Text(
-                    "Installed version $installedVersion",
+                    "Download the latest version from where you installed this app, then reopen it.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+            }
+            val versions = buildList {
+                if (installedVersion.isNotBlank()) add("Installed $installedVersion")
+                if (requiredVersion.isNotBlank()) add("Required $requiredVersion")
+            }.joinToString("  •  ")
+            if (versions.isNotBlank()) {
+                Text(
+                    versions,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.outline
                 )
+            }
+            if (onRecheck != null) {
+                TextButton(onClick = onRecheck) { Text("Check again") }
             }
         }
     }

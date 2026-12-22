@@ -3,6 +3,7 @@ package com.kafi.iptv.ui.finder
 import android.annotation.SuppressLint
 import android.os.Handler
 import android.os.Looper
+import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -76,10 +77,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.kafi.iptv.R
 import com.kafi.iptv.data.remote.StreamFinder
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
 
 /**
  * Stream Finder — a browser-like full-screen WebView that surfaces the media URLs a
@@ -102,6 +106,60 @@ private data class CheckState(
 )
 
 private const val MAX_CHECK = 20
+private const val BRIDGE_NAME = "KafiFinder"
+
+/** JS bridge so page scripts (XHR/fetch/player) can report media URLs. */
+class StreamFinderBridge(private val onReport: (String, String) -> Unit) {
+    @JavascriptInterface
+    fun report(url: String?, source: String?) {
+        if (!url.isNullOrBlank()) onReport(url, source.orEmpty())
+    }
+}
+
+private const val DOM_HTML_JS =
+    "(function(){try{return document.documentElement?document.documentElement.outerHTML:''}catch(e){return ''}})()"
+
+/**
+ * Runs inside the loaded page: wraps XHR/fetch and media element loads so
+ * stream URLs (including extensionless manifests) reach the bridge.
+ */
+private const val HOOK_JS = """
+(function(){
+  try {
+    if (window.__kafiHooked) return;
+    window.__kafiHooked = true;
+    function rep(u, s){ try { if (u && window.KafiFinder) KafiFinder.report(String(u), s); } catch(e){} }
+    var open = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function(m, u){ rep(u, 'xhr'); return open.apply(this, arguments); };
+    if (window.fetch) {
+      var f = window.fetch;
+      window.fetch = function(input, init){
+        try { var u = typeof input === 'string' ? input : (input && input.url) || ''; rep(u, 'fetch'); } catch(e){}
+        return f.apply(this, arguments);
+      };
+    }
+    var sa = Element.prototype.setAttribute;
+    Element.prototype.setAttribute = function(n, v){
+      try { if (String(n).toLowerCase() === 'src') rep(v, 'page'); } catch(e){}
+      return sa.apply(this, arguments);
+    };
+    var play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function(){
+      try { rep(this.currentSrc || this.src, 'player'); } catch(e){}
+      return play.apply(this, arguments);
+    };
+  } catch(e) {}
+})();
+"""
+
+private fun captureHeaders(request: WebResourceRequest): Map<String, String> {
+    val keep = setOf("referer", "user-agent", "cookie", "origin", "authorization")
+    val out = LinkedHashMap<String, String>()
+    for ((k, v) in request.requestHeaders) {
+        if (k.lowercase() in keep && v.isNotBlank()) out[k] = v
+    }
+    return out
+}
 
 @SuppressLint("SetJavaScriptEnabled")
 @OptIn(ExperimentalMaterial3Api::class)
@@ -123,6 +181,7 @@ fun StreamFinderScreen(onBack: () -> Unit, onPlay: (String) -> Unit) {
     var filterMenu by remember { mutableStateOf(false) }
     var showResults by remember { mutableStateOf(false) }
     var checkingAll by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
 
     val found = remember { mutableStateListOf<StreamFinder.FoundStream>() }
     val results = remember { mutableStateMapOf<String, CheckState>() }
@@ -130,11 +189,31 @@ fun StreamFinderScreen(onBack: () -> Unit, onPlay: (String) -> Unit) {
     val sheetState = rememberModalBottomSheetState()
 
     fun addFound(stream: StreamFinder.FoundStream) {
-        if (found.none { it.url == stream.url }) found.add(stream)
+        val idx = found.indexOfFirst { it.url == stream.url }
+        if (idx < 0) {
+            found.add(stream)
+        } else if (stream.headers.isNotEmpty()) {
+            val existing = found[idx]
+            val merged = existing.headers + stream.headers
+            if (merged != existing.headers) found[idx] = existing.copy(headers = merged)
+        }
     }
 
-    fun visible(): List<StreamFinder.FoundStream> =
-        found.filter { filter.cat == null || StreamFinder.categoryOf(it.kind) == filter.cat }
+    fun ingest(rawUrl: String, source: String) {
+        val u = rawUrl.trim()
+        if (u.length < 6 || u.length > 2048) return
+        if (!u.startsWith("http://", true) && !u.startsWith("https://", true)) return
+        val kind = StreamFinder.kindOf(u) ?: StreamFinder.guessKind(u) ?: return
+        addFound(StreamFinder.FoundStream(u, kind, source))
+    }
+
+    fun visible(): List<StreamFinder.FoundStream> {
+        val q = query.trim().lowercase()
+        return found.filter { s ->
+            (filter.cat == null || StreamFinder.categoryOf(s.kind) == filter.cat) &&
+                (q.isEmpty() || s.url.lowercase().contains(q) || s.kind.lowercase().contains(q))
+        }
+    }
 
     val webView = remember {
         WebView(context).apply {
@@ -146,16 +225,39 @@ fun StreamFinderScreen(onBack: () -> Unit, onPlay: (String) -> Unit) {
             settings.builtInZoomControls = true
             settings.displayZoomControls = false
             settings.mediaPlaybackRequiresUserGesture = false
-            settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+            // Media (audio/video) is "optionally blockable" mixed content, so
+            // compatibility mode still lets HTTP streams load on HTTPS pages
+            // while scripts/styles stay blocked.
+            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.javaScriptCanOpenWindowsAutomatically = false
+            settings.setSupportMultipleWindows(false)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                settings.safeBrowsingEnabled = true
+            }
+            addJavascriptInterface(StreamFinderBridge { url, source ->
+                handler.post { ingest(url, source) }
+            }, BRIDGE_NAME)
             webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                    view: WebView,
+                    request: WebResourceRequest
+                ): Boolean {
+                    val scheme = request.url.scheme?.lowercase()
+                    return scheme != "http" && scheme != "https"
+                }
                 override fun shouldInterceptRequest(
                     view: WebView,
                     request: WebResourceRequest
                 ): WebResourceResponse? {
                     val u = request.url.toString()
-                    val kind = StreamFinder.kindOf(u)
+                    val kind = StreamFinder.kindOf(u) ?: StreamFinder.guessKind(u)
                     if (kind != null) {
-                        handler.post { if (found.none { it.url == u }) found.add(StreamFinder.FoundStream(u, kind, "webview")) }
+                        val headers = captureHeaders(request)
+                        handler.post {
+                            addFound(StreamFinder.FoundStream(u, kind, "webview", headers))
+                        }
                     }
                     return null
                 }
@@ -168,6 +270,20 @@ fun StreamFinderScreen(onBack: () -> Unit, onPlay: (String) -> Unit) {
                     handler.post {
                         pageLoading = false
                         committedUrl = url
+                    }
+                    // Hook XHR/fetch/media loads, then scan the rendered DOM so
+                    // script-generated stream URLs are captured too.
+                    view.evaluateJavascript(HOOK_JS, null)
+                    view.evaluateJavascript(DOM_HTML_JS) { value ->
+                        val html = runCatching { JSONArray("[$value]").optString(0) }.getOrNull().orEmpty()
+                        if (html.isNotBlank()) {
+                            scope.launch {
+                                val streams = withContext(Dispatchers.IO) {
+                                    StreamFinder.scanHtml(html, url)
+                                }
+                                streams.forEach { addFound(it) }
+                            }
+                        }
                     }
                 }
             }
@@ -204,7 +320,7 @@ fun StreamFinderScreen(onBack: () -> Unit, onPlay: (String) -> Unit) {
         if (results[stream.url]?.checking == true) return
         results[stream.url] = CheckState(checking = true)
         scope.launch {
-            val info = runCatching { StreamFinder.inspect(stream.url) }.getOrNull()
+            val info = runCatching { StreamFinder.inspect(stream.url, stream.headers) }.getOrNull()
             results[stream.url] = CheckState(checking = false, reachable = info != null, info = info)
         }
     }
@@ -218,9 +334,9 @@ fun StreamFinderScreen(onBack: () -> Unit, onPlay: (String) -> Unit) {
             coroutineScope {
                 targets.map { s ->
                     async {
-                        val ok = runCatching { StreamFinder.probe(s.url) }.getOrDefault(false)
+                        val ok = runCatching { StreamFinder.probe(s.url, s.headers) }.getOrDefault(false)
                         val info = if (ok && StreamFinder.categoryOf(s.kind) == "HLS") {
-                            runCatching { StreamFinder.inspect(s.url) }.getOrNull()
+                            runCatching { StreamFinder.inspect(s.url, s.headers) }.getOrNull()
                         } else null
                         results[s.url] = CheckState(checking = false, reachable = ok, info = info)
                     }
@@ -334,6 +450,20 @@ fun StreamFinderScreen(onBack: () -> Unit, onPlay: (String) -> Unit) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text(stringResource(R.string.finder_search_hint)) },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                        cursorColor = MaterialTheme.colorScheme.primary
+                    )
+                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -381,7 +511,7 @@ fun StreamFinderScreen(onBack: () -> Unit, onPlay: (String) -> Unit) {
                                 stream = stream,
                                 state = results[stream.url],
                                 onPlay = { onPlay(stream.url) },
-                                onCopy = { copy(stream.url) },
+                                onCopy = { copy(it) },
                                 onDetails = { inspectOne(stream) }
                             )
                         }
@@ -439,9 +569,10 @@ private fun StreamResultRow(
     stream: StreamFinder.FoundStream,
     state: CheckState?,
     onPlay: () -> Unit,
-    onCopy: () -> Unit,
+    onCopy: (String) -> Unit,
     onDetails: () -> Unit
 ) {
+    val copyHint = stringResource(R.string.finder_copy_hint)
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -452,8 +583,12 @@ private fun StreamResultRow(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
+                val headerSuffix = if (stream.headers.isNotEmpty()) {
+                    " • " + stringResource(R.string.finder_headers, stream.headers.size)
+                } else ""
+                val meta = stream.kind + " • " + stream.source + headerSuffix
                 Text(
-                    stream.kind + " • " + stream.source,
+                    meta,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary
                 )
@@ -466,7 +601,7 @@ private fun StreamResultRow(
                 )
             }
             IconButton(onClick = onPlay) { Icon(Icons.Filled.PlayArrow, "Play", tint = MaterialTheme.colorScheme.primary) }
-            IconButton(onClick = onCopy) { Icon(Icons.Filled.ContentCopy, "Copy", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+            IconButton(onClick = { onCopy(stream.url) }) { Icon(Icons.Filled.ContentCopy, "Copy", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
 
         val st = state
@@ -486,26 +621,92 @@ private fun StreamResultRow(
                     color = if (st.reachable == true) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
                     modifier = Modifier.padding(top = 6.dp)
                 )
-                st.info?.let { info ->
-                    if (info.isMaster) {
+                val info = st.info
+                when {
+                    info == null -> Unit
+                    info.format == "DASH" -> {
                         Text(
-                            stringResource(R.string.finder_master) + " · " + stringResource(R.string.finder_real_stream),
+                            stringResource(R.string.finder_dash_manifest) +
+                                (if (info.isMaster) " · " + stringResource(R.string.finder_master) else ""),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                        if (info.notes.isNotEmpty()) {
+                            Text(
+                                stringResource(R.string.finder_representations, info.notes.size),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
+                            info.notes.take(6).forEach { n ->
+                                Text(n, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        if (info.variants.isNotEmpty()) {
+                            Text(
+                                stringResource(R.string.finder_real_stream) + " (" + info.variants.size + ") · " + copyHint,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
+                            info.variants.take(6).forEach { v ->
+                                Text(
+                                    v,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.clickable { onCopy(v) }
+                                )
+                            }
+                        }
+                        if (info.segments.isNotEmpty()) {
+                            Text(
+                                stringResource(R.string.finder_templates, info.segments.size),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
+                            info.segments.take(3).forEach { s ->
+                                Text(s, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                    info.isMaster -> {
+                        Text(
+                            stringResource(R.string.finder_master) + " · " + stringResource(R.string.finder_real_stream) + " · " + copyHint,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 4.dp)
                         )
                         info.variants.take(6).forEach { v ->
-                            Text(v, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                v,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.clickable { onCopy(v) }
+                            )
                         }
-                    } else {
+                    }
+                    else -> {
                         Text(
-                            stringResource(R.string.finder_segments, info.segments.size),
+                            stringResource(R.string.finder_segments, info.segments.size) + " · " + copyHint,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 4.dp)
                         )
                         info.segments.take(3).forEach { s ->
-                            Text(s, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                s,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.clickable { onCopy(s) }
+                            )
                         }
                     }
                 }
