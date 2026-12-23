@@ -62,7 +62,7 @@ import com.kafi.iptv.ui.theme.KafiTheme
 import com.kafi.iptv.util.UriIo
 
 /** Small settle window so one edit doesn't fire several backup passes. */
-private const val SYNC_DEBOUNCE_MS = 400L
+private const val SYNC_DEBOUNCE_MS = 1500L
 
 /** Best-effort playlist name from a content:// or file:// URI. */
 private fun importNameFor(context: Context, uri: Uri): String {

@@ -12,10 +12,15 @@ import com.kafi.iptv.data.model.AutoUpdateMode
 import com.kafi.iptv.data.model.PlaylistType
 import com.kafi.iptv.data.model.TestReport
 import com.kafi.iptv.data.repository.PlaylistRepository
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.tasks.await
 
 /**
@@ -49,6 +54,9 @@ class PlaylistSyncRepository(
 
     private val _lastSyncAt = MutableStateFlow<Long?>(null)
     val lastSyncAt: StateFlow<Long?> = _lastSyncAt.asStateFlow()
+
+    /** Accounts whose legacy per-channel cloud docs were already cleaned this session. */
+    private val cleanedUids = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     /**
      * Cloud writes are keyed by the Firebase uid. The local-first sign-in uid is
@@ -104,19 +112,24 @@ class PlaylistSyncRepository(
      */
     suspend fun backupAll(testHistory: List<TestReport> = emptyList()): Result<Int> = runCatching {
         val uid = requireUid()
-        accountProvider.refresh()
-        val tier = accountProvider.tier.first()
+        // Auto-sync fires on every edit, so only hit the network for the tier
+        // when the cached tier is not already allowed.
+        var tier = accountProvider.tier.first()
+        if (!cloudAllowed(tier)) {
+            accountProvider.refresh()
+            tier = accountProvider.tier.first()
+        }
         if (!cloudAllowed(tier)) {
             error("Approval required — current tier is ${tier.name}; backup unlocks after admin approval")
         }
         val db = FirebaseFirestore.getInstance()
         val playlistsCol = db.collection("users").document(uid).collection("playlists")
+        val playlists = repo.allPlaylists()
         // Batched writes: auto-sync now fires on every edit, so writing each
         // playlist as its own round-trip would be far too slow on large lists.
         val writes = mutableListOf<Pair<DocumentReference, Map<String, Any>>>()
-        val legacyChannelDocs = mutableListOf<DocumentReference>()
         var count = 0
-        repo.allPlaylists().forEach { p ->
+        playlists.forEach { p ->
             val doc = playlistsCol.document(p.id.toString())
             writes += doc to buildMap {
                 put("name", p.name)
@@ -137,10 +150,6 @@ class PlaylistSyncRepository(
                 put("isActive", p.isActive)
                 put("updatedAt", FieldValue.serverTimestamp())
             }
-            // Older builds mirrored every channel (with its stream URL) under
-            // playlists/{id}/channels — remove those so only the header remains.
-            legacyChannelDocs += doc.collection("channels").limit(CLEANUP_LIMIT)
-                .get().await().documents.map { it.reference }
             count++
         }
         val testsCol = db.collection("users").document(uid).collection("tests")
@@ -158,12 +167,33 @@ class PlaylistSyncRepository(
             chunk.forEach { (ref, data) -> batch.set(ref, data, SetOptions.merge()) }
             batch.commit().await()
         }
-        if (legacyChannelDocs.isNotEmpty()) {
-            legacyChannelDocs.chunked(BATCH_LIMIT).forEach { chunk ->
-                val batch = db.batch()
-                chunk.forEach { batch.delete(it) }
-                batch.commit().await()
-            }
+        // Older builds mirrored every channel (with its stream URL) under
+        // playlists/{id}/channels — remove those once per app session, in
+        // parallel across playlists so a backup costs one round-trip instead of
+        // one sequential read per playlist.
+        if (playlists.isNotEmpty() && cleanedUids.add(uid)) {
+            val cleanupOk = runCatching {
+                coroutineScope {
+                    playlists.map { p ->
+                        async {
+                            val channelsCol = playlistsCol.document(p.id.toString())
+                                .collection("channels")
+                            while (true) {
+                                val docs = channelsCol.limit(CLEANUP_LIMIT)
+                                    .get().await().documents
+                                if (docs.isEmpty()) break
+                                docs.chunked(BATCH_LIMIT).forEach { chunk ->
+                                    val batch = db.batch()
+                                    chunk.forEach { batch.delete(it.reference) }
+                                    batch.commit().await()
+                                }
+                                if (docs.size < CLEANUP_LIMIT) break
+                            }
+                        }
+                    }.awaitAll()
+                }
+            }.isSuccess
+            if (!cleanupOk) cleanedUids.remove(uid)
         }
         count
     }.recoverCatching { throw it.cloudMessage() }.also { record(it) }
@@ -175,8 +205,11 @@ class PlaylistSyncRepository(
      */
     suspend fun restoreAll(): Result<Int> = runCatching {
         val uid = requireUid()
-        accountProvider.refresh()
-        val tier = accountProvider.tier.first()
+        var tier = accountProvider.tier.first()
+        if (!cloudAllowed(tier)) {
+            accountProvider.refresh()
+            tier = accountProvider.tier.first()
+        }
         if (!cloudAllowed(tier)) {
             error("Approval required — current tier is ${tier.name}; approve this account in the admin panel")
         }
@@ -189,6 +222,7 @@ class PlaylistSyncRepository(
         var restored = 0
         var failed = 0
         val failures = mutableListOf<String>()
+        val toRefresh = mutableListOf<Long>()
         playlistsSnap.documents.forEach { doc ->
             val name = doc.getString("name") ?: return@forEach
             val type = runCatching {
@@ -223,13 +257,23 @@ class PlaylistSyncRepository(
                     repo.getPlaylist(newId)?.let { localByKey[type to name] = it }
                     newId
                 }
-                // Re-fetch channels for remote sources; a network failure here
-                // keeps the restored header instead of failing the whole restore.
-                if (type.isRemote) runCatching { repo.refresh(id) }
+                if (type.isRemote) toRefresh += id
                 restored++
             }.onFailure {
                 failed++
                 failures += name
+            }
+        }
+        // Re-fetch channels for remote sources in parallel (bounded) instead of
+        // one playlist at a time; a network failure keeps the restored header.
+        if (toRefresh.isNotEmpty()) {
+            val gate = Semaphore(3)
+            coroutineScope {
+                toRefresh.map { id ->
+                    async {
+                        gate.withPermit { runCatching { repo.refresh(id) } }
+                    }
+                }.awaitAll()
             }
         }
         if (failed > 0) {
