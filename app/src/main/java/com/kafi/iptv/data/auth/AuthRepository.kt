@@ -13,7 +13,10 @@ import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.UserProfileChangeRequest
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -38,10 +41,16 @@ data class AuthUser(
 class AuthRepository(private val context: Context) {
 
     private val local = LocalAuthStore(context)
-    private val auth: FirebaseAuth? = runCatching { FirebaseAuth.getInstance() }.getOrNull()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    // Initializing Firebase reads app resources and persisted auth state, so it
+    // is kept off the constructor/main-thread path and warmed up on IO instead.
+    private val auth: FirebaseAuth? by lazy { runCatching { FirebaseAuth.getInstance() }.getOrNull() }
 
     private val _state = MutableStateFlow(initialUser())
     val authState: Flow<AuthUser?> = _state.asStateFlow()
+
+    private val _cloudUid = MutableStateFlow<String?>(null)
 
     /**
      * Why the last Firebase (cloud) sign-in failed, or null when a cloud
@@ -52,39 +61,51 @@ class AuthRepository(private val context: Context) {
     val cloudError: StateFlow<String?> = _cloudError.asStateFlow()
 
     /** Firebase uid used by cloud data (`accounts/`, `users/`); null without a cloud session. */
-    val cloudUid: String? get() = runCatching { auth?.currentUser?.uid }.getOrNull()
+    val cloudUid: String? get() = _cloudUid.value
 
     init {
-        auth?.addAuthStateListener { fbAuth ->
-            _state.value = fbAuth.currentUser?.toAuthUser() ?: local.current()
+        scope.launch {
+            val fb = auth ?: return@launch
+            _cloudUid.value = runCatching { fb.currentUser?.uid }.getOrNull()
+            fb.addAuthStateListener { fbAuth ->
+                val cloudUser = runCatching { fbAuth.currentUser?.toAuthUser() }.getOrNull()
+                _cloudUid.value = runCatching { fbAuth.currentUser?.uid }.getOrNull()
+                _state.value = cloudUser ?: local.current()
+            }
         }
     }
 
     /** True when a real Firebase project is available for Google sign-in / cloud. */
     val isConfigured: Boolean get() = cloudAvailable()
 
-    val currentUser: AuthUser? get() = auth?.currentUser?.toAuthUser() ?: local.current()
+    val currentUser: AuthUser? get() = _state.value ?: local.current()
 
     // ---- sign-in methods ------------------------------------------------
 
     suspend fun signInAnonymously(): Result<AuthUser> {
         val user = local.signInGuest()
         _state.value = user
-        // Best-effort: a cloud guest session enables the account tier + backup.
+        // The local guest session is usable immediately; the cloud guest session
+        // (account tier + backup) is established in the background so a slow or
+        // unreachable network never blocks sign-in.
+        scope.launch { syncGuestSession() }
+        return Result.success(user)
+    }
+
+    private suspend fun syncGuestSession() {
         val cloudResult = runCatching { auth?.signInAnonymously()?.await() }
         val cloudUser = cloudResult.getOrNull()?.user
         if (cloudUser != null) {
             _cloudError.value = null
-            val signedIn = cloudUser.toAuthUser()
-            _state.value = signedIn
-            return Result.success(signedIn)
-        }
-        _cloudError.value = if (!cloudAvailable()) {
-            "Firebase isn't configured on this build."
+            _cloudUid.value = cloudUser.uid
+            _state.value = cloudUser.toAuthUser()
         } else {
-            readable(cloudResult.exceptionOrNull() ?: IllegalStateException("Cloud sign-in failed"))
+            _cloudError.value = if (!cloudAvailable()) {
+                "Firebase isn't configured on this build."
+            } else {
+                readable(cloudResult.exceptionOrNull() ?: IllegalStateException("Cloud sign-in failed"))
+            }
         }
-        return Result.success(user)
     }
 
     suspend fun signInWithEmail(email: String, password: String): Result<AuthUser> {
@@ -94,12 +115,15 @@ class AuthRepository(private val context: Context) {
         if (localResult.isSuccess) {
             val localUser = localResult.getOrThrow()
             _state.value = localUser
-            ensureCloudSession(e, password, localUser.displayName)
+            scope.launch { ensureCloudSession(e, password, localUser.displayName) }
             return localResult
         }
         if (cloudAvailable()) {
             return firebase { auth!!.signInWithEmailAndPassword(e, password).await().user!!.toAuthUser() }
-                .onSuccess { _state.value = it }
+                .onSuccess {
+                    _cloudUid.value = it.uid
+                    _state.value = it
+                }
         }
         return localResult
     }
@@ -114,7 +138,7 @@ class AuthRepository(private val context: Context) {
         if (password.length < 6) return fail("Password must be at least 6 characters.")
         val result = withContext(Dispatchers.Default) { local.register(e, password, name) }
         result.onSuccess { _state.value = it }
-        if (result.isSuccess) ensureCloudSession(e, password, name)
+        if (result.isSuccess) scope.launch { ensureCloudSession(e, password, name) }
         return result
     }
 
@@ -136,32 +160,35 @@ class AuthRepository(private val context: Context) {
         if (password.length < 6) return fail("Password must be at least 6 characters.")
         val result = withContext(Dispatchers.Default) { local.link(e, password, name) }
         result.onSuccess { _state.value = it }
-        if (result.isSuccess) {
-            val linked = runCatching {
-                val current = auth?.currentUser
-                val cred = EmailAuthProvider.getCredential(e, password)
-                when {
-                    current == null -> null
-                    current.isAnonymous -> current.linkWithCredential(cred).await().user
-                    current.email.equals(e, ignoreCase = true) -> current
-                    else -> null
-                }
-            }.getOrNull()
-            if (linked != null) {
-                _cloudError.value = null
-                if (!name.isNullOrBlank() && linked.displayName.isNullOrBlank()) {
-                    runCatching {
-                        linked.updateProfile(
-                            UserProfileChangeRequest.Builder().setDisplayName(name.trim()).build()
-                        ).await()
-                    }
-                }
-                _state.value = linked.toAuthUser()
-            } else {
-                ensureCloudSession(e, password, name)
-            }
-        }
+        if (result.isSuccess) scope.launch { syncLinkToCloud(e, password, name) }
         return result
+    }
+
+    private suspend fun syncLinkToCloud(email: String, password: String, name: String?) {
+        val linked = runCatching {
+            val current = auth?.currentUser
+            val cred = EmailAuthProvider.getCredential(email, password)
+            when {
+                current == null -> null
+                current.isAnonymous -> current.linkWithCredential(cred).await().user
+                current.email.equals(email, ignoreCase = true) -> current
+                else -> null
+            }
+        }.getOrNull()
+        if (linked != null) {
+            _cloudError.value = null
+            _cloudUid.value = linked.uid
+            if (!name.isNullOrBlank() && linked.displayName.isNullOrBlank()) {
+                runCatching {
+                    linked.updateProfile(
+                        UserProfileChangeRequest.Builder().setDisplayName(name.trim()).build()
+                    ).await()
+                }
+            }
+            _state.value = linked.toAuthUser()
+        } else {
+            ensureCloudSession(email, password, name)
+        }
     }
 
     /**
@@ -173,15 +200,17 @@ class AuthRepository(private val context: Context) {
         if (clean.isEmpty()) return fail("Enter a name.")
         if (clean.length > 60) return fail("Name is too long (max 60 characters).")
         local.rename(clean)
-        runCatching {
-            val user = auth?.currentUser ?: return@runCatching
-            user.updateProfile(
-                UserProfileChangeRequest.Builder().setDisplayName(clean).build()
-            ).await()
-        }
         val updated = _state.value?.copy(displayName = clean)
             ?: currentUser?.copy(displayName = clean)
         if (updated != null) _state.value = updated
+        scope.launch {
+            runCatching {
+                val user = auth?.currentUser ?: return@runCatching
+                user.updateProfile(
+                    UserProfileChangeRequest.Builder().setDisplayName(clean).build()
+                ).await()
+            }
+        }
         return updated?.let { Result.success(it) }
             ?: fail("Sign in first to set a name.")
     }
@@ -229,7 +258,10 @@ class AuthRepository(private val context: Context) {
             } else {
                 auth!!.signInWithCredential(credential).await().user!!.toAuthUser()
             }
-        }.onSuccess { _state.value = it }
+        }.onSuccess {
+            _cloudUid.value = it.uid
+            _state.value = it
+        }
     }
 
     fun signOut() {
@@ -242,6 +274,7 @@ class AuthRepository(private val context: Context) {
             ).signOut()
         }
         _cloudError.value = null
+        _cloudUid.value = null
         _state.value = null
     }
 
@@ -264,12 +297,14 @@ class AuthRepository(private val context: Context) {
         val a = auth ?: return
         if (a.currentUser?.email.equals(email, ignoreCase = true)) {
             _cloudError.value = null
+            _cloudUid.value = a.currentUser?.uid
             applyCloudName(a.currentUser, name)
             return
         }
         val signedIn = runCatching { a.signInWithEmailAndPassword(email, password).await() }
         if (signedIn.isSuccess) {
             _cloudError.value = null
+            _cloudUid.value = a.currentUser?.uid
             applyCloudName(a.currentUser, name)
             return
         }
@@ -277,6 +312,7 @@ class AuthRepository(private val context: Context) {
         // register path ignored this error) — create the Firebase user now.
         val created = runCatching { a.createUserWithEmailAndPassword(email, password).await() }
         _cloudError.value = if (created.isSuccess) {
+            _cloudUid.value = a.currentUser?.uid
             applyCloudName(a.currentUser, name)
             null
         } else {
@@ -296,8 +332,7 @@ class AuthRepository(private val context: Context) {
         }
     }
 
-    private fun initialUser(): AuthUser? =
-        runCatching { auth?.currentUser?.toAuthUser() }.getOrNull() ?: local.current()
+    private fun initialUser(): AuthUser? = local.current()
 
     private fun cloudAvailable(): Boolean =
         auth != null && runCatching { FirebaseApp.getApps(context).isNotEmpty() }.getOrDefault(false)

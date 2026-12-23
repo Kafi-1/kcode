@@ -57,8 +57,11 @@ import com.kafi.iptv.di.appContainer
 import com.kafi.iptv.ui.components.ChannelListItem
 import com.kafi.iptv.ui.components.SectionHeader
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -76,6 +79,16 @@ class ChannelStatusViewModel(container: AppContainer, private val playlistId: Lo
     val totalCount = MutableStateFlow(0)
     val hasRun = MutableStateFlow(false)
     private var checkJob: Job? = null
+
+    val live = combine(channels, statuses) { list, st -> list.filter { st[it.id] == true } }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val down = combine(channels, statuses) { list, st -> list.filter { st[it.id] == false } }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val unknown = combine(channels, statuses) { list, st -> list.filter { st[it.id] == null } }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     fun startCheck(items: List<ChannelEntity>) {
         if (checking.value || items.isEmpty()) return
@@ -123,15 +136,14 @@ fun ChannelStatusScreen(
     val hasRun by vm.hasRun.collectAsStateWithLifecycle()
 
     val checkable = remember(channels) { channels.filter { !it.hidden } }
+    val live by vm.live.collectAsStateWithLifecycle()
+    val down by vm.down.collectAsStateWithLifecycle()
+    val unknown by vm.unknown.collectAsStateWithLifecycle()
 
     // Kick off a check automatically once the channel list arrives.
     LaunchedEffect(checkable) {
         if (checkable.isNotEmpty() && !hasRun && !checking) vm.startCheck(checkable)
     }
-
-    val live = remember(channels, statuses) { channels.filter { statuses[it.id] == true } }
-    val down = remember(channels, statuses) { channels.filter { statuses[it.id] == false } }
-    val unknown = remember(channels, statuses) { channels.filter { statuses[it.id] == null } }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,

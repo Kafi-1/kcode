@@ -95,6 +95,7 @@ fun ChannelListItem(
     logoUrl: String?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    leading: (@Composable () -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null
 ) {
     Row(
@@ -106,6 +107,10 @@ fun ChannelListItem(
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        if (leading != null) {
+            leading()
+            Spacer(Modifier.width(4.dp))
+        }
         ChannelLogo(logoUrl, name, Modifier.size(52.dp), CircleShape)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {

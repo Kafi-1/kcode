@@ -3,6 +3,10 @@ package com.kafi.iptv
 import android.app.Application
 import android.content.pm.ApplicationInfo
 import androidx.work.Configuration
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
 import com.google.firebase.appcheck.playintegrity.PlayIntegrityAppCheckProviderFactory
@@ -14,10 +18,24 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 
-class KafiApp : Application(), Configuration.Provider {
+class KafiApp : Application(), Configuration.Provider, ImageLoaderFactory {
 
     lateinit var container: AppContainer
         private set
+
+    // IPTV logo hosts often send no-cache headers; ignoring them lets the disk
+    // cache actually work so scrolling a big channel grid doesn't re-download
+    // every logo.
+    override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
+        .respectCacheHeaders(false)
+        .memoryCache { MemoryCache.Builder(this).maxSizePercent(0.25).build() }
+        .diskCache {
+            DiskCache.Builder()
+                .directory(cacheDir.resolve("image_cache"))
+                .maxSizeBytes(64L * 1024 * 1024)
+                .build()
+        }
+        .build()
 
     // WorkManager's startup initializer is disabled in the manifest (see
     // AndroidManifest.xml). Implementing Configuration.Provider makes

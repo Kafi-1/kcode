@@ -1,5 +1,6 @@
 package com.kafi.iptv.ui.components
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -12,6 +13,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -21,13 +23,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImagePainter
-import coil.compose.SubcomposeAsyncImage
-import coil.compose.SubcomposeAsyncImageContent
+import coil.compose.rememberAsyncImagePainter
 import coil.request.ImageRequest
 
 /**
  * Channel logo with caching (Coil) and graceful fallbacks: a TV icon while
  * loading / on error, or a colored initial when no URL is available.
+ *
+ * Uses rememberAsyncImagePainter instead of SubcomposeAsyncImage — the latter
+ * adds subcomposition per item, which is far too heavy for channel grids.
  */
 @Composable
 fun ChannelLogo(
@@ -45,27 +49,30 @@ fun ChannelLogo(
         if (logoUrl.isNullOrBlank()) {
             InitialAvatar(name)
         } else {
-            SubcomposeAsyncImage(
-                model = ImageRequest.Builder(LocalContext.current)
+            val context = LocalContext.current
+            val model = remember(logoUrl) {
+                ImageRequest.Builder(context)
                     .data(logoUrl)
                     .crossfade(true)
-                    .build(),
-                contentDescription = name,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(6.dp)
-            ) {
-                when (painter.state) {
-                    is AsyncImagePainter.State.Success -> SubcomposeAsyncImageContent()
-                    is AsyncImagePainter.State.Loading -> Box(Modifier.fillMaxSize())
-                    else -> Icon(
-                        Icons.Default.LiveTv,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(26.dp)
-                    )
-                }
+                    .build()
+            }
+            val painter = rememberAsyncImagePainter(model)
+            if (painter.state is AsyncImagePainter.State.Success) {
+                Image(
+                    painter = painter,
+                    contentDescription = name,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(6.dp)
+                )
+            } else {
+                Icon(
+                    Icons.Default.LiveTv,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(26.dp)
+                )
             }
         }
     }

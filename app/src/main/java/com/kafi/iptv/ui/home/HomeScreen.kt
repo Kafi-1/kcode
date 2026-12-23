@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -55,6 +56,7 @@ import com.kafi.iptv.data.local.entity.WatchHistoryEntity
 import com.kafi.iptv.data.model.AutoUpdateMode
 import com.kafi.iptv.di.AppContainer
 import com.kafi.iptv.di.appContainer
+import com.kafi.iptv.ui.components.AppFooter
 import com.kafi.iptv.ui.components.ChannelLogo
 import com.kafi.iptv.ui.components.EmptyState
 import com.kafi.iptv.ui.components.PlaylistRow
@@ -200,13 +202,16 @@ fun HomeScreen(
         }
     ) { padding ->
         if (playlists.isEmpty() && favorites.isEmpty() && history.isEmpty()) {
-            EmptyState(
-                title = stringResource(R.string.no_playlists),
-                subtitle = stringResource(R.string.no_playlists_desc),
-                actionLabel = stringResource(R.string.add_playlist),
-                onAction = onAddPlaylist,
-                modifier = Modifier.padding(padding)
-            )
+            Column(Modifier.fillMaxSize().padding(padding)) {
+                EmptyState(
+                    title = stringResource(R.string.no_playlists),
+                    subtitle = stringResource(R.string.no_playlists_desc),
+                    actionLabel = stringResource(R.string.add_playlist),
+                    onAction = onAddPlaylist,
+                    modifier = Modifier.weight(1f)
+                )
+                AppFooter()
+            }
             return@Scaffold
         }
 
@@ -241,6 +246,7 @@ fun HomeScreen(
                     onToggleEnabled = { vm.toggleEnabled(playlist) }
                 )
             }
+            item(key = "footer") { AppFooter(Modifier.padding(top = 8.dp)) }
         }
     }
 }

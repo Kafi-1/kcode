@@ -69,8 +69,11 @@ import com.kafi.iptv.di.appContainer
 import com.kafi.iptv.ui.components.ChannelListItem
 import com.kafi.iptv.ui.components.EmptyState
 import com.kafi.iptv.util.UriIo
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -85,6 +88,17 @@ class EditorViewModel(container: AppContainer, val playlistId: Long) : ViewModel
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val message = MutableStateFlow<String?>(null)
+
+    val query = MutableStateFlow("")
+    val categoryFilter = MutableStateFlow<String?>(null)
+
+    val visibleChannels = combine(channels, query, categoryFilter) { list, q, cat ->
+        list.filter {
+            (q.isBlank() || it.name.contains(q, true) || it.streamUrl.contains(q, true)) &&
+                (cat == null || it.category == cat)
+        }
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     fun addChannel(name: String, url: String, logo: String?, category: String?, tvgId: String?, tvgName: String?) =
         viewModelScope.launch {
@@ -130,14 +144,9 @@ fun EditorScreen(
     val message by vm.message.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
 
-    var query by remember { mutableStateOf("") }
-    var categoryFilter by remember { mutableStateOf<String?>(null) }
-    val visibleChannels = remember(channels, query, categoryFilter) {
-        channels.filter {
-            (query.isBlank() || it.name.contains(query, true) || it.streamUrl.contains(query, true)) &&
-                (categoryFilter == null || it.category == categoryFilter)
-        }
-    }
+    val query by vm.query.collectAsStateWithLifecycle()
+    val categoryFilter by vm.categoryFilter.collectAsStateWithLifecycle()
+    val visibleChannels by vm.visibleChannels.collectAsStateWithLifecycle()
     var selection by remember { mutableStateOf(setOf<Long>()) }
     val selectionMode = selection.isNotEmpty()
     var editing by remember { mutableStateOf<ChannelEntity?>(null) }
@@ -238,7 +247,7 @@ fun EditorScreen(
             Column(modifier = Modifier.fillMaxSize().padding(padding)) {
                 OutlinedTextField(
                     value = query,
-                    onValueChange = { query = it },
+                    onValueChange = { vm.query.value = it },
                     placeholder = { Text(stringResource(R.string.search_channels)) },
                     leadingIcon = { Icon(Icons.Filled.Search, null) },
                     singleLine = true,
@@ -256,7 +265,7 @@ fun EditorScreen(
                     ) {
                         FilterChip(
                             selected = categoryFilter == null,
-                            onClick = { categoryFilter = null },
+                            onClick = { vm.categoryFilter.value = null },
                             label = { Text(stringResource(R.string.select_all)) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = MaterialTheme.colorScheme.primary,
@@ -266,7 +275,7 @@ fun EditorScreen(
                         categories.forEach { cat ->
                             FilterChip(
                                 selected = categoryFilter == cat,
-                                onClick = { categoryFilter = if (categoryFilter == cat) null else cat },
+                                onClick = { vm.categoryFilter.value = if (categoryFilter == cat) null else cat },
                                 label = { Text(cat) },
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = MaterialTheme.colorScheme.primary,

@@ -39,9 +39,7 @@ class RemoteConfigRepository(private val context: Context) {
 
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    private val _state = MutableStateFlow<AppGate>(cachedGate())
-    val state: StateFlow<AppGate> = _state.asStateFlow()
-
+    // Must be initialized before `_state`: cachedGate()/evaluate() reads them.
     val installedVersionCode: Long = runCatching {
         val info = context.packageManager.getPackageInfo(context.packageName, 0)
         PackageInfoCompat.getLongVersionCode(info)
@@ -50,6 +48,9 @@ class RemoteConfigRepository(private val context: Context) {
     val installedVersionName: String = runCatching {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
     }.getOrDefault("")
+
+    private val _state = MutableStateFlow<AppGate>(cachedGate())
+    val state: StateFlow<AppGate> = _state.asStateFlow()
 
     suspend fun refresh() {
         val config = runCatching { fetch() }.getOrNull() ?: return
@@ -75,13 +76,11 @@ class RemoteConfigRepository(private val context: Context) {
     }
 
     private fun evaluate(config: AppConfig): AppGate {
-        // Two independent ways an admin can force an update:
-        //  - minVersionCode is a hard floor (blocks regardless of the flag)
-        //  - forceUpdate + latestVersionCode blocks anyone below the latest build
+        // Publishing a new latestVersionCode from the admin panel blocks every
+        // older build: the app stays on the update screen until it is updated.
+        // minVersionCode stays as an additional hard floor.
         val belowMin = config.minVersionCode > 0L && installedVersionCode < config.minVersionCode
-        val belowLatest = config.forceUpdate &&
-            config.latestVersionCode > 0L &&
-            installedVersionCode < config.latestVersionCode
+        val belowLatest = config.latestVersionCode > 0L && installedVersionCode < config.latestVersionCode
         val outdated = belowMin || belowLatest
         return if (outdated) {
             val required = config.latestVersionName.takeIf { it.isNotBlank() }

@@ -68,6 +68,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.kafi.iptv.ui.components.AppFooter
 import coil.imageLoader
 import com.kafi.iptv.R
 import com.kafi.iptv.data.auth.AuthUser
@@ -446,6 +447,7 @@ fun SettingsScreen(
                     onClick = { openUrl(WEBSITE_URL) }
                 )
             }
+            item(key = "footer") { AppFooter(Modifier.padding(top = 8.dp)) }
         }
     }
 }

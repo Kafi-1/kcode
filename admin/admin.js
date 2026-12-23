@@ -19,6 +19,8 @@ import {
   getDoc,
   doc,
   updateDoc,
+  setDoc,
+  deleteField,
   query,
   orderBy,
   serverTimestamp,
@@ -65,6 +67,7 @@ if (auth) {
     if (user && isAdmin(user.email)) {
       showApp(user);
       loadAccounts();
+      loadAppConfig();
     } else if (user) {
       // Signed in but not an admin — reject immediately.
       signOut(auth);
@@ -162,6 +165,87 @@ async function loadAccounts() {
   }
   renderKpis();
   renderTable();
+  renderRequests();
+}
+
+function renderRequests() {
+  const panel = $("requests-panel");
+  const list = $("requests-list");
+  const reqs = [];
+  for (const a of allAccounts) {
+    const label = a.email || shortUid(a.uid);
+    if (a.tier === "PENDING") {
+      reqs.push({ uid: a.uid, label, kind: "account", title: "Account / cloud sync approval", at: a.createdAt });
+    }
+    if (a.testerRequestedAt && !a.testerAccess) {
+      reqs.push({ uid: a.uid, label, kind: "tester", title: "Testing Center access", at: a.testerRequestedAt });
+    }
+    if (a.finderRequestedAt && !a.finderAccess) {
+      reqs.push({ uid: a.uid, label, kind: "finder", title: "Stream Finder access", at: a.finderRequestedAt });
+    }
+  }
+  if (reqs.length === 0) {
+    panel.classList.add("hidden");
+    list.innerHTML = "";
+    $("requests-count").textContent = "";
+    return;
+  }
+  panel.classList.remove("hidden");
+  $("requests-count").textContent = `${reqs.length} pending`;
+  list.innerHTML = "";
+  for (const r of reqs) {
+    const el = document.createElement("div");
+    el.className = "request-item";
+    el.innerHTML = `
+      <div>
+        <div class="who">${esc(r.label)}</div>
+        <div class="meta">${esc(r.title)}${r.at ? " · " + esc(fmtDate(r.at)) : ""}</div>
+      </div>
+      <div class="request-actions"></div>
+    `;
+    const actions = el.querySelector(".request-actions");
+    const approve = document.createElement("button");
+    approve.className = "btn tiny ok";
+    approve.textContent = "Approve";
+    approve.addEventListener("click", () => decideRequest(r, true, approve));
+    const deny = document.createElement("button");
+    deny.className = "btn tiny danger";
+    deny.textContent = "Deny";
+    deny.addEventListener("click", () => decideRequest(r, false, deny));
+    actions.append(approve, deny);
+    list.appendChild(el);
+  }
+}
+
+async function decideRequest(r, approve, btn) {
+  if (btn) btn.disabled = true;
+  try {
+    const ref = doc(db, "accounts", r.uid);
+    if (r.kind === "account") {
+      const tier = approve ? "APPROVED" : "SUSPENDED";
+      await updateDoc(ref, { tier, updatedAt: serverTimestamp() });
+      const row = allAccounts.find((a) => a.uid === r.uid);
+      if (row) row.tier = tier;
+    } else {
+      const field = r.kind === "tester" ? "testerAccess" : "finderAccess";
+      const reqField = r.kind === "tester" ? "testerRequestedAt" : "finderRequestedAt";
+      const patch = { [field]: approve, updatedAt: serverTimestamp() };
+      patch[reqField] = deleteField();
+      await updateDoc(ref, patch);
+      const row = allAccounts.find((a) => a.uid === r.uid);
+      if (row) {
+        row[field] = approve;
+        delete row[reqField];
+      }
+    }
+    renderKpis();
+    renderTable();
+    renderRequests();
+  } catch (e) {
+    dashError.textContent = firestoreError(e);
+    dashError.classList.remove("hidden");
+    if (btn) btn.disabled = false;
+  }
 }
 
 function renderKpis() {
@@ -197,8 +281,12 @@ function renderTable() {
     const tr = document.createElement("tr");
 
     const tier = a.tier && TIERS.includes(a.tier) ? a.tier : "GUEST";
+    const badges = [];
+    if (a.tier === "PENDING") badges.push('<span class="badge">Approval</span>');
+    if (a.testerRequestedAt && !a.testerAccess) badges.push('<span class="badge">Tester</span>');
+    if (a.finderRequestedAt && !a.finderAccess) badges.push('<span class="badge">Finder</span>');
     tr.innerHTML = `
-      <td>${esc(a.email || "(no email)")}</td>
+      <td>${esc(a.email || "(no email)")}${badges.join("")}</td>
       <td><span class="pill ${tier}">${tier}</span></td>
       <td class="muted small">${fmtDate(a.createdAt)}</td>
       <td class="uid">${esc(shortUid(a.uid))}</td>
@@ -284,7 +372,53 @@ async function openDrawer(uid) {
     })
   ));
 
+  sections.push(renderAccessSection(acct));
+
   body.innerHTML = sections.join("") || `<p class="muted">No data.</p>`;
+  body.querySelectorAll("[data-access]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      setAccess(uid, btn.dataset.access, btn.dataset.on === "1", btn);
+    });
+  });
+}
+
+function renderAccessSection(acct) {
+  const row = (label, field, reqField, kind) => {
+    const on = acct[field] === true;
+    const pending = acct[reqField] != null && !on;
+    return `<div class="access-row">
+      <span>${label}: <span class="pill ${on ? "APPROVED" : "GUEST"}">${on ? "Granted" : "Locked"}</span>${pending ? '<span class="badge">Requested</span>' : ""}</span>
+      <button class="btn tiny ${on ? "danger" : "ok"}" data-access="${kind}" data-on="${on ? "0" : "1"}">${on ? "Revoke" : "Approve"}</button>
+    </div>`;
+  };
+  return `<div class="drawer-section"><h3>Access</h3>
+    ${row("Tester access", "testerAccess", "testerRequestedAt", "tester")}
+    ${row("Finder access", "finderAccess", "finderRequestedAt", "finder")}
+  </div>`;
+}
+
+async function setAccess(uid, kind, on, btn) {
+  if (btn) btn.disabled = true;
+  try {
+    const field = kind === "tester" ? "testerAccess" : "finderAccess";
+    const reqField = kind === "tester" ? "testerRequestedAt" : "finderRequestedAt";
+    const patch = { [field]: on, updatedAt: serverTimestamp() };
+    if (on) patch[reqField] = deleteField();
+    await updateDoc(doc(db, "accounts", uid), patch);
+    const row = allAccounts.find((a) => a.uid === uid);
+    if (row) {
+      row[field] = on;
+      if (on) delete row[reqField];
+    }
+    renderKpis();
+    renderTable();
+    renderRequests();
+    openDrawer(uid);
+  } catch (e) {
+    dashError.textContent = firestoreError(e);
+    dashError.classList.remove("hidden");
+    if (btn) btn.disabled = false;
+  }
 }
 
 function renderSection(title, items, mapper) {
@@ -317,6 +451,69 @@ function closeDrawer() {
 $("drawer-close").addEventListener("click", closeDrawer);
 $("drawer-backdrop").addEventListener("click", closeDrawer);
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawer(); });
+
+// ---------------------------------------------------------------------------
+// App update / force update (meta/app_config)
+// ---------------------------------------------------------------------------
+async function loadAppConfig() {
+  const status = $("update-status");
+  const msg = $("update-msg");
+  msg.classList.add("hidden");
+  try {
+    const snap = await getDoc(doc(db, "meta", "app_config"));
+    const c = snap.exists() ? snap.data() : {};
+    $("upd-name").value = c.latestVersionName || "";
+    $("upd-code").value = c.latestVersionCode != null ? String(c.latestVersionCode) : "";
+    $("upd-min").value = c.minVersionCode != null ? String(c.minVersionCode) : "0";
+    $("upd-url").value = c.updateUrl || "";
+    $("upd-msg").value = c.message || "";
+    $("upd-force").checked = c.forceUpdate !== false;
+    status.textContent = snap.exists()
+      ? `Published: ${c.latestVersionName || "?"} (code ${c.latestVersionCode ?? "?"})`
+      : "No update published yet";
+  } catch (e) {
+    status.textContent = "";
+    showUpdateMessage("error", firestoreError(e));
+  }
+}
+
+function showUpdateMessage(kind, text) {
+  const el = $("update-msg");
+  el.className = `alert ${kind}`;
+  el.textContent = text;
+}
+
+async function saveAppConfig() {
+  const code = parseInt($("upd-code").value, 10);
+  if (!Number.isFinite(code) || code < 1) {
+    showUpdateMessage("error", "Latest version code must be a positive number (e.g. 5).");
+    return;
+  }
+  const min = parseInt($("upd-min").value, 10);
+  const btn = $("upd-save");
+  btn.disabled = true;
+  try {
+    const name = $("upd-name").value.trim();
+    await setDoc(doc(db, "meta", "app_config"), {
+      latestVersionName: name,
+      latestVersionCode: code,
+      minVersionCode: Number.isFinite(min) && min > 0 ? min : 0,
+      updateUrl: $("upd-url").value.trim(),
+      forceUpdate: $("upd-force").checked,
+      message: $("upd-msg").value.trim(),
+      updatedAt: serverTimestamp(),
+    }, { merge: true });
+    await loadAppConfig();
+    showUpdateMessage("ok", `Published ${name || "version"} (code ${code}). Older app builds will now be blocked.`);
+  } catch (e) {
+    showUpdateMessage("error", firestoreError(e));
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+$("upd-save").addEventListener("click", saveAppConfig);
+$("upd-reload").addEventListener("click", loadAppConfig);
 
 // ---------------------------------------------------------------------------
 // Helpers

@@ -1,5 +1,7 @@
 package com.kafi.iptv.ui.testing
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -23,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
@@ -37,10 +40,12 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -72,13 +77,22 @@ import com.kafi.iptv.data.remote.XtreamClient
 import com.kafi.iptv.di.appContainer
 import com.kafi.iptv.ui.components.ChannelListItem
 import com.kafi.iptv.ui.components.SectionHeader
+import com.kafi.iptv.util.UriIo
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 
 /** One playable entry discovered by the Xtream / MAC tester. */
 private data class TestItem(
@@ -355,6 +369,58 @@ private fun InfoRow(label: String, value: String) {
 private fun formatDate(epochSec: Long): String =
     SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(epochSec * 1000))
 
+private data class ExportEntry(
+    val name: String,
+    val url: String,
+    val logo: String?,
+    val category: String?
+)
+
+private fun m3uAttr(value: String): String =
+    value.replace('"', '\'').replace('\n', ' ').replace('\r', ' ').trim()
+
+private fun buildTestM3u(entries: List<ExportEntry>): String {
+    val sb = StringBuilder("#EXTM3U\n")
+    for (e in entries) {
+        sb.append("#EXTINF:-1")
+        sb.append(" tvg-name=\"").append(m3uAttr(e.name)).append('"')
+        e.logo?.takeIf { it.isNotBlank() }?.let { sb.append(" tvg-logo=\"").append(m3uAttr(it)).append('"') }
+        e.category?.takeIf { it.isNotBlank() }?.let { sb.append(" group-title=\"").append(m3uAttr(it)).append('"') }
+        sb.append(',').append(e.name.replace('\n', ' ').replace('\r', ' ').trim()).append('\n')
+        sb.append(e.url.trim()).append('\n')
+    }
+    return sb.toString()
+}
+
+/** Resolves MAC stream commands with bounded concurrency, then builds M3U rows. */
+private suspend fun resolveForExport(
+    items: List<TestItem>,
+    macPortal: String?,
+    macAddr: String?,
+    onProgress: (Int, Int) -> Unit
+): List<ExportEntry> = coroutineScope {
+    val semaphore = Semaphore(8)
+    val done = AtomicInteger(0)
+    val total = items.size
+    items.map { item ->
+        async(Dispatchers.IO) {
+            val url = if (item.cmd.isNullOrBlank()) {
+                item.url
+            } else {
+                val resolved = semaphore.withPermit {
+                    runCatching {
+                        MacPortalClient.resolveStream(macPortal.orEmpty(), macAddr.orEmpty(), item.cmd, item.resolveType)
+                    }.getOrNull()
+                }
+                resolved?.takeIf { it.isNotBlank() } ?: item.url
+            }
+            val n = done.incrementAndGet()
+            withContext(Dispatchers.Main) { onProgress(n, total) }
+            ExportEntry(item.name, url, item.logo, item.category)
+        }
+    }.awaitAll().filter { it.url.isNotBlank() }
+}
+
 @Composable
 private fun CategoryItemsView(
     title: String,
@@ -366,10 +432,49 @@ private fun CategoryItemsView(
 ) {
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     var query by remember { mutableStateOf("") }
     var genre by remember { mutableStateOf<String?>(null) }
     var resolving by remember { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    var selected by remember(items) { mutableStateOf<Set<TestItem>>(emptySet()) }
+    var exporting by remember { mutableStateOf(false) }
+    var exportProgress by remember { mutableStateOf("") }
+    var pendingExport by remember { mutableStateOf<List<TestItem>?>(null) }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("audio/x-mpegurl")
+    ) { uri ->
+        val toWrite = pendingExport
+        pendingExport = null
+        if (uri == null || toWrite == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            exporting = true
+            message = null
+            notice = null
+            exportProgress = "Preparing 0/${toWrite.size}"
+            try {
+                val entries = resolveForExport(toWrite, macPortal, macAddr) { done, total ->
+                    exportProgress = "Preparing $done/$total"
+                }
+                UriIo.writeText(context, uri, buildTestM3u(entries))
+                notice = "Exported ${entries.size} channel${if (entries.size == 1) "" else "s"} to M3U"
+            } catch (t: Throwable) {
+                message = "Export failed: ${t.message ?: "unknown error"}"
+            } finally {
+                exporting = false
+                exportProgress = ""
+            }
+        }
+    }
+
+    fun startExport(list: List<TestItem>) {
+        if (list.isEmpty() || exporting) return
+        pendingExport = list
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+        exportLauncher.launch("tester_$stamp.m3u")
+    }
 
     val genres = remember(items) {
         items.mapNotNull { it.category?.takeIf { c -> c.isNotBlank() } }.distinct().sorted()
@@ -381,6 +486,7 @@ private fun CategoryItemsView(
                 (q.isEmpty() || item.name.lowercase().contains(q))
         }
     }
+    val allShownSelected = filtered.isNotEmpty() && filtered.all { it in selected }
 
     fun runItem(item: TestItem, then: (String) -> Unit) {
         if (item.cmd.isNullOrBlank()) {
@@ -457,28 +563,122 @@ private fun CategoryItemsView(
                     }
                 }
             }
-            item(key = "count") {
-                Text(
-                    "${filtered.size} items",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            item(key = "export") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                selected = if (allShownSelected) selected - filtered.toSet()
+                                else selected + filtered.toSet()
+                            },
+                            enabled = filtered.isNotEmpty() && !exporting,
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                if (allShownSelected) "Clear shown" else "Select all (${filtered.size})",
+                                maxLines = 1
+                            )
+                        }
+                        if (selected.isNotEmpty()) {
+                            TextButton(
+                                onClick = { selected = emptySet() },
+                                enabled = !exporting,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                            ) { Text("Clear all") }
+                        }
+                    }
+                    Button(
+                        onClick = { startExport(selected.toList()) },
+                        enabled = selected.isNotEmpty() && !exporting,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                    ) {
+                        if (exporting) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Icon(Icons.Filled.Download, null, modifier = Modifier.size(18.dp))
+                        }
+                        Spacer(Modifier.size(6.dp))
+                        Text(
+                            if (exporting) exportProgress.ifBlank { "Exporting…" }
+                            else "Export M3U (${selected.size} selected)",
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { startExport(filtered) },
+                        enabled = filtered.isNotEmpty() && !exporting,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Export shown (${filtered.size})")
+                    }
+                    if (exporting) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                color = MaterialTheme.colorScheme.primary,
+                                strokeWidth = 2.dp
+                            )
+                            Text(
+                                exportProgress.ifBlank { "Exporting…" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+            }
+            notice?.let { msg ->
+                item(key = "notice") {
+                    Text(msg, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+                }
             }
             message?.let { msg ->
                 item(key = "message") {
                     Text(msg, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
             }
+            item(key = "count") {
+                Text(
+                    "${filtered.size} items" + if (selected.isNotEmpty()) " · ${selected.size} selected" else "",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             itemsIndexed(
                 filtered,
                 key = { idx, item -> "$idx|${item.url}|${item.cmd}" }
             ) { _, item ->
                 val key = item.cmd ?: item.url
+                val isSelected = item in selected
                 ChannelListItem(
                     name = item.name,
                     subtitle = item.category,
                     logoUrl = item.logo,
-                    onClick = { runItem(item) { onPlayUrl(it) } },
+                    onClick = {
+                        selected = if (isSelected) selected - item else selected + item
+                    },
+                    leading = {
+                        Checkbox(
+                            checked = isSelected,
+                            onCheckedChange = { on ->
+                                selected = if (on) selected + item else selected - item
+                            }
+                        )
+                    },
                     trailing = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (resolving != null && resolving == key) {

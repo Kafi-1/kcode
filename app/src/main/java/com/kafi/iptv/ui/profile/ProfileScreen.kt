@@ -61,6 +61,7 @@ import com.kafi.iptv.data.auth.AuthUser
 import com.kafi.iptv.data.model.AccountTier
 import com.kafi.iptv.di.AppContainer
 import com.kafi.iptv.di.appContainer
+import com.kafi.iptv.ui.components.AppFooter
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
@@ -394,6 +395,8 @@ fun ProfileScreen(onBack: () -> Unit) {
                     modifier = Modifier.fillMaxWidth()
                 ) { Text(stringResource(R.string.backup_playlists)) }
             }
+
+            AppFooter()
         }
     }
 }

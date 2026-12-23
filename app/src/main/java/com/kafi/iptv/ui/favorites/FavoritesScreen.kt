@@ -1,6 +1,7 @@
 package com.kafi.iptv.ui.favorites
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -31,6 +32,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.kafi.iptv.R
 import com.kafi.iptv.di.AppContainer
 import com.kafi.iptv.di.appContainer
+import com.kafi.iptv.ui.components.AppFooter
 import com.kafi.iptv.ui.components.ChannelGridItem
 import com.kafi.iptv.ui.components.EmptyState
 import kotlinx.coroutines.flow.SharingStarted
@@ -67,35 +69,38 @@ fun FavoritesScreen(
             )
         }
     ) { padding ->
-        if (favorites.isEmpty()) {
-            EmptyState(
-                title = stringResource(R.string.empty_generic),
-                subtitle = stringResource(R.string.no_playlists_desc),
-                icon = Icons.Outlined.FavoriteBorder,
-                modifier = Modifier.padding(padding)
-            )
-            return@Scaffold
-        }
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 150.dp),
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                top = padding.calculateTopPadding() + 4.dp,
-                bottom = padding.calculateBottomPadding() + 88.dp,
-                start = 12.dp,
-                end = 12.dp
-            ),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            items(favorites, key = { it.id }) { fav ->
-                ChannelGridItem(
-                    name = fav.channelName,
-                    category = fav.category,
-                    logoUrl = fav.logoUrl,
-                    onClick = { vm.resolveAndPlay(fav.stableId, fav.playlistId, onPlay) }
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            if (favorites.isEmpty()) {
+                EmptyState(
+                    title = stringResource(R.string.empty_generic),
+                    subtitle = stringResource(R.string.no_playlists_desc),
+                    icon = Icons.Outlined.FavoriteBorder,
+                    modifier = Modifier.weight(1f)
                 )
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 150.dp),
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(
+                        top = 4.dp,
+                        bottom = 12.dp,
+                        start = 12.dp,
+                        end = 12.dp
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(favorites, key = { it.id }) { fav ->
+                        ChannelGridItem(
+                            name = fav.channelName,
+                            category = fav.category,
+                            logoUrl = fav.logoUrl,
+                            onClick = { vm.resolveAndPlay(fav.stableId, fav.playlistId, onPlay) }
+                        )
+                    }
+                }
             }
+            AppFooter()
         }
     }
 }

@@ -62,9 +62,13 @@ import com.kafi.iptv.di.AppContainer
 import com.kafi.iptv.di.appContainer
 import com.kafi.iptv.ui.components.ChannelGridItem
 import com.kafi.iptv.ui.components.EmptyState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -84,8 +88,35 @@ class PlaylistDetailViewModel(container: AppContainer, val playlistId: Long) : V
     val totalCount = MutableStateFlow(0)
     private var checkJob: Job? = null
 
+    // Filters live here and the list is filtered off the main thread, so large
+    // playlists don't jank while scrolling or typing.
+    val selectedCategory = MutableStateFlow<String?>(null)
+    val query = MutableStateFlow("")
+    val statusFilter = MutableStateFlow("all")
+
+    private val filterStatuses = combine(statusFilter, statuses) { sf, st ->
+        if (sf == "all") emptyMap<Long, Boolean>() else st
+    }.distinctUntilChanged()
+
+    val visible = combine(channels, selectedCategory, query, statusFilter, filterStatuses) { list, cat, q, sf, st ->
+        list.filter { ch ->
+            !ch.hidden &&
+                (cat == null || ch.category == cat) &&
+                (q.isBlank() ||
+                    ch.name.contains(q, true) ||
+                    ch.category?.contains(q, true) == true) &&
+                when (sf) {
+                    "live" -> st[ch.id] == true
+                    "down" -> st[ch.id] == false
+                    else -> true
+                }
+        }
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     /** Probes channels 20 at a time and streams live/down results as they arrive. */
-    fun checkStatuses(items: List<ChannelEntity>) {
+    fun checkStatuses() {
+        val items = channels.value.filter { !it.hidden }
         if (checking.value || items.isEmpty()) return
         statuses.value = emptyMap()
         checkedCount.value = 0
@@ -159,33 +190,15 @@ fun PlaylistDetailScreen(
     val totalCount by vm.totalCount.collectAsStateWithLifecycle()
 
     val gridState = rememberLazyGridState()
-    var selectedCategory by rememberSaveable { mutableStateOf<String?>(null) }
+    val selectedCategory by vm.selectedCategory.collectAsStateWithLifecycle()
+    val query by vm.query.collectAsStateWithLifecycle()
+    val statusFilter by vm.statusFilter.collectAsStateWithLifecycle()
+    val visible by vm.visible.collectAsStateWithLifecycle()
     var searchActive by rememberSaveable { mutableStateOf(false) }
-    var query by rememberSaveable { mutableStateOf("") }
-    var statusFilter by rememberSaveable { mutableStateOf("all") }
     var menuOpen by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var showManage by remember { mutableStateOf(false) }
     var showAutoUpdate by remember { mutableStateOf(false) }
-
-    val checkable = remember(channels) { channels.filter { !it.hidden } }
-    // Only re-derive the grid when a live/down filter is active; otherwise status
-    // updates must not churn the list during a big progressive check.
-    val statusKey = if (statusFilter == "all") null else statuses
-    val visible = remember(channels, selectedCategory, query, statusFilter, statusKey) {
-        channels.filter {
-            !it.hidden &&
-                (selectedCategory == null || it.category == selectedCategory) &&
-                (query.isBlank() ||
-                    it.name.contains(query, true) ||
-                    (it.category?.contains(query, true) == true)) &&
-                when (statusFilter) {
-                    "live" -> statuses[it.id] == true
-                    "down" -> statuses[it.id] == false
-                    else -> true
-                }
-        }
-    }
 
     if (confirmDelete) {
         AlertDialog(
@@ -238,7 +251,7 @@ fun PlaylistDetailScreen(
                     }
                 },
                 actions = {
-                    IconButton(onClick = { searchActive = !searchActive; if (!searchActive) query = "" }) {
+                    IconButton(onClick = { searchActive = !searchActive; if (!searchActive) vm.query.value = "" }) {
                         Icon(
                             if (searchActive) Icons.Filled.Close else Icons.Filled.Search,
                             stringResource(R.string.search)
@@ -255,7 +268,7 @@ fun PlaylistDetailScreen(
                             Icon(Icons.Filled.Close, stringResource(R.string.stop_check))
                         }
                     } else {
-                        IconButton(onClick = { vm.checkStatuses(checkable) }) {
+                        IconButton(onClick = { vm.checkStatuses() }) {
                             Icon(Icons.Filled.NetworkCheck, stringResource(R.string.check_status))
                         }
                     }
@@ -322,7 +335,7 @@ fun PlaylistDetailScreen(
             if (searchActive) {
                 OutlinedTextField(
                     value = query,
-                    onValueChange = { query = it },
+                    onValueChange = { vm.query.value = it },
                     placeholder = { Text(stringResource(R.string.search_channels)) },
                     leadingIcon = { Icon(Icons.Filled.Search, null) },
                     singleLine = true,
@@ -363,7 +376,7 @@ fun PlaylistDetailScreen(
                         CategoryFilterRow(
                             categories = categories,
                             selected = selectedCategory,
-                            onSelect = { selectedCategory = it }
+                            onSelect = { vm.selectedCategory.value = it }
                         )
                     }
                 }
@@ -371,9 +384,9 @@ fun PlaylistDetailScreen(
                     item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
                         StatusFilterRow(
                             statusFilter = statusFilter,
-                            liveCount = statuses.count { it.value },
-                            downCount = statuses.count { !it.value },
-                            onSelect = { statusFilter = it }
+                            liveCount = remember(statuses) { statuses.count { it.value } },
+                            downCount = remember(statuses) { statuses.count { !it.value } },
+                            onSelect = { vm.statusFilter.value = it }
                         )
                     }
                 }

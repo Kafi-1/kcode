@@ -11,7 +11,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -35,6 +38,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.kafi.iptv.data.prefs.AppSettings
 import com.kafi.iptv.di.appContainer
+import com.kafi.iptv.ui.components.AppLoadingScreen
 import com.kafi.iptv.ui.builder.PlaylistBuilderDetailScreen
 import com.kafi.iptv.ui.builder.PlaylistBuilderScreen
 import com.kafi.iptv.ui.editor.EditorHomeScreen
@@ -88,6 +92,22 @@ fun KafiAppRoot() {
         .collectAsStateWithLifecycle(initialValue = AccountTier.GUEST)
     val scope = rememberCoroutineScope()
 
+    // Launch splash: wait for stored settings (so the theme is right on the
+    // first real frame) plus a short minimum dwell so the animation is visible.
+    // The remote app config is also refreshed here (bounded) so a newly
+    // published version blocks the app before the UI ever becomes usable.
+    var splashDone by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        runCatching {
+            kotlinx.coroutines.withTimeoutOrNull(3000L) {
+                container.remoteConfigRepository.refresh()
+            }
+        }
+        runCatching { container.settingsRepository.settings.first() }
+        kotlinx.coroutines.delay(900L)
+        splashDone = true
+    }
+
     // Re-check the admin's app config whenever the app comes to the foreground,
     // so a freeze/force-update takes effect without a cold start.
     LifecycleResumeEffect(Unit) {
@@ -125,6 +145,10 @@ fun KafiAppRoot() {
                 requiredVersion = blocked.requiredVersionName,
                 onRecheck = { scope.launch { container.remoteConfigRepository.refresh() } }
             )
+            return@KafiTheme
+        }
+        if (!splashDone) {
+            AppLoadingScreen()
             return@KafiTheme
         }
 

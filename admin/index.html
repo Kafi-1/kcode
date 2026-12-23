@@ -65,6 +65,15 @@
         <div class="kpi"><span class="kpi-num" id="kpi-suspended">0</span><span class="kpi-lbl">Suspended</span></div>
       </div>
 
+      <!-- Pending requests (account approval / tester / finder access) -->
+      <section id="requests-panel" class="panel hidden">
+        <div class="panel-head">
+          <h2>Requests</h2>
+          <span id="requests-count" class="muted small"></span>
+        </div>
+        <div id="requests-list" class="requests"></div>
+      </section>
+
       <!-- Toolbar -->
       <div class="toolbar">
         <input id="search" class="search" type="search" placeholder="Search by email or UID…" />
@@ -96,6 +105,49 @@
           </tbody>
         </table>
       </div>
+
+      <!-- Force update / app version control -->
+      <section id="update-panel" class="panel">
+        <div class="panel-head">
+          <h2>App update</h2>
+          <span id="update-status" class="muted small"></span>
+        </div>
+        <p class="muted small">
+          Publishing a latest version code higher than an installed build forces
+          that old app onto the update screen — it cannot be used until updated.
+        </p>
+        <div class="form-grid">
+          <label class="field">
+            <span>Latest version name</span>
+            <input id="upd-name" placeholder="1.4" />
+          </label>
+          <label class="field">
+            <span>Latest version code</span>
+            <input id="upd-code" type="number" min="0" placeholder="5" />
+          </label>
+          <label class="field">
+            <span>Minimum version code (optional)</span>
+            <input id="upd-min" type="number" min="0" placeholder="0" />
+          </label>
+          <label class="field">
+            <span>Update URL</span>
+            <input id="upd-url" type="url" placeholder="https://example.com/app.apk" />
+          </label>
+        </div>
+        <label class="field">
+          <span>Message shown on the update screen</span>
+          <input id="upd-msg" placeholder="A new version is available. Please update to continue." />
+        </label>
+        <label class="check">
+          <input id="upd-force" type="checkbox" checked />
+          <span>Force update (block old versions)</span>
+        </label>
+        <div class="toolbar" style="margin-top:12px">
+          <button id="upd-save" class="btn primary" type="button">Publish update</button>
+          <button id="upd-reload" class="btn" type="button">Reload config</button>
+        </div>
+        <p id="update-msg" class="alert hidden" role="alert"></p>
+      </section>
     </main>
   </section>
 
