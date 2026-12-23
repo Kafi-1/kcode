@@ -23,10 +23,33 @@ class KafiApp : Application(), Configuration.Provider, ImageLoaderFactory {
     lateinit var container: AppContainer
         private set
 
-    // IPTV logo hosts often send no-cache headers; ignoring them lets the disk
-    // cache actually work so scrolling a big channel grid doesn't re-download
-    // every logo.
+    // IPTV logo hosts often reject OkHttp's default User-Agent, and many send
+    // no-cache headers. Browser-like headers plus ignoring cache headers make
+    // logos load reliably and stay cached while scrolling a big channel grid.
+    private val imageHttpClient: okhttp3.OkHttpClient by lazy {
+        okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val request = chain.request()
+                val builder = request.newBuilder()
+                if (request.header("User-Agent") == null) {
+                    builder.header(
+                        "User-Agent",
+                        "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 " +
+                            "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+                    )
+                }
+                if (request.header("Accept") == null) {
+                    builder.header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+                }
+                chain.proceed(builder.build())
+            }
+            .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+    }
+
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
+        .callFactory(imageHttpClient)
         .respectCacheHeaders(false)
         .memoryCache { MemoryCache.Builder(this).maxSizePercent(0.25).build() }
         .diskCache {

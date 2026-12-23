@@ -103,15 +103,13 @@ class PlaylistSyncRepository(
                 put("type", p.type.name)
                 p.source?.let { put("source", it) }
                 p.username?.let { put("username", it) }
-                if (p.type == PlaylistType.XTREAM && p.username != null) {
-                    // Xtream passwords live in the vault, not in the Room DB.
-                    val password = runCatching { repo.passwordFor(p) }.getOrNull()
-                    if (!password.isNullOrEmpty()) put("password", password)
-                }
-                if (p.type == PlaylistType.MAC_PORTAL) {
-                    val mac = runCatching { repo.macFor(p.id) }.getOrNull()
-                    if (!mac.isNullOrEmpty()) put("mac", mac)
-                }
+                // Credentials live in the vault, not in the Room DB. Read them
+                // regardless of playlist type: Playlist Builder (CUSTOM)
+                // playlists also keep Xtream passwords / portal MACs there.
+                val password = runCatching { repo.passwordFor(p) }.getOrNull()
+                if (!password.isNullOrEmpty()) put("password", password)
+                val mac = runCatching { repo.macFor(p.id) }.getOrNull()
+                if (!mac.isNullOrEmpty()) put("mac", mac)
                 p.epgUrl?.let { put("epgUrl", it) }
                 put("channelCount", p.channelCount)
                 put("lastUpdated", p.lastUpdated)

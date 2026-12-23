@@ -22,7 +22,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImagePainter
 import coil.compose.rememberAsyncImagePainter
 import coil.request.ImageRequest
 
@@ -49,31 +48,33 @@ fun ChannelLogo(
         if (logoUrl.isNullOrBlank()) {
             InitialAvatar(name)
         } else {
+            // Fallback icon sits underneath; the logo draws on top once loaded,
+            // so there is no state-branching that could hide a successful load.
+            Icon(
+                Icons.Default.LiveTv,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(26.dp)
+            )
             val context = LocalContext.current
-            val model = remember(logoUrl) {
+            val url = remember(logoUrl) {
+                val trimmed = logoUrl.trim()
+                if (trimmed.startsWith("//")) "https:$trimmed" else trimmed
+            }
+            val model = remember(url) {
                 ImageRequest.Builder(context)
-                    .data(logoUrl)
+                    .data(url)
                     .crossfade(true)
                     .build()
             }
-            val painter = rememberAsyncImagePainter(model)
-            if (painter.state is AsyncImagePainter.State.Success) {
-                Image(
-                    painter = painter,
-                    contentDescription = name,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(6.dp)
-                )
-            } else {
-                Icon(
-                    Icons.Default.LiveTv,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(26.dp)
-                )
-            }
+            Image(
+                painter = rememberAsyncImagePainter(model),
+                contentDescription = name,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(6.dp)
+            )
         }
     }
 }

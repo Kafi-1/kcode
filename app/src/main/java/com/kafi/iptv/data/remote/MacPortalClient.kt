@@ -271,8 +271,9 @@ object MacPortalClient {
             if (id.isNotBlank()) "http://localhost/ch/${id}_" else ""
         }
         val name = item.optString("name").ifBlank { item.optString("title") }.ifBlank { "Channel" }
-        val logo = item.optString("logo").ifBlank { item.optString("favicon") }
-            .ifBlank { item.optString("screenshot_uri") }.ifBlank { null }
+        val rawLogo = item.optString("logo").ifBlank { item.optString("favicon") }
+            .ifBlank { item.optString("screenshot_uri") }
+        val logo = resolveLogo(rawLogo, session)
         return ParsedChannel(
             name = name,
             streamUrl = cmd,
@@ -287,6 +288,22 @@ object MacPortalClient {
                 "contentType" to contentType
             )
         )
+    }
+
+    /** Stalker portals often return relative logo paths; resolve them to the portal origin. */
+    private fun resolveLogo(raw: String?, session: Session): String? {
+        val value = raw?.trim().orEmpty()
+        if (value.isEmpty()) return null
+        if (value.startsWith("http://", true) || value.startsWith("https://", true)) return value
+        val uri = runCatching { java.net.URI(session.endpoint) }.getOrNull() ?: return value
+        val scheme = uri.scheme ?: "http"
+        val authority = uri.authority ?: return value
+        val origin = "$scheme://$authority"
+        return when {
+            value.startsWith("//") -> "$scheme:$value"
+            value.startsWith("/") -> origin + value
+            else -> "$origin/$value"
+        }
     }
 
     private suspend fun fetchCategories(session: Session, section: Section): List<Pair<String, String>> =

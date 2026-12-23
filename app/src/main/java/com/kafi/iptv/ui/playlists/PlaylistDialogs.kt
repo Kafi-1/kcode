@@ -19,9 +19,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -30,6 +32,7 @@ import com.kafi.iptv.R
 import com.kafi.iptv.data.local.entity.PlaylistEntity
 import com.kafi.iptv.data.model.AutoUpdateMode
 import com.kafi.iptv.data.model.PlaylistType
+import com.kafi.iptv.di.appContainer
 
 @Composable
 fun autoUpdateLabel(mode: AutoUpdateMode): String = when (mode) {
@@ -136,8 +139,9 @@ fun AutoUpdateDialog(
 
 /**
  * Edits a playlist's name plus the fields relevant to its type (server/portal
- * URL, username, password, portal MAC). Secret fields are shown blank unless the
- * user types a replacement; leaving them blank keeps the stored value.
+ * URL, username, password, portal MAC). Credentials live in the encrypted
+ * vault, so they are loaded here to prefill the password/MAC fields; leaving a
+ * field blank keeps the stored value.
  */
 @Composable
 fun ManagePlaylistDialog(
@@ -145,12 +149,21 @@ fun ManagePlaylistDialog(
     onDismiss: () -> Unit,
     onConfirm: (name: String, source: String?, username: String?, password: String?, mac: String?) -> Unit
 ) {
-    var name by remember { mutableStateOf(playlist.name) }
-    var source by remember { mutableStateOf(playlist.source.orEmpty()) }
-    var username by remember { mutableStateOf(playlist.username.orEmpty()) }
-    var password by remember { mutableStateOf("") }
-    var mac by remember { mutableStateOf("") }
-    var showPassword by remember { mutableStateOf(false) }
+    val container = LocalContext.current.appContainer()
+    val secrets by produceState<Pair<String, String>?>(initialValue = null, playlist.id) {
+        value = runCatching {
+            container.playlistRepository.passwordFor(playlist) to
+                container.playlistRepository.macFor(playlist.id).orEmpty()
+        }.getOrDefault("" to "")
+    }
+    val loaded = secrets ?: return
+
+    var name by remember(playlist.id) { mutableStateOf(playlist.name) }
+    var source by remember(playlist.id) { mutableStateOf(playlist.source.orEmpty()) }
+    var username by remember(playlist.id) { mutableStateOf(playlist.username.orEmpty()) }
+    var password by remember(playlist.id) { mutableStateOf(loaded.first) }
+    var mac by remember(playlist.id) { mutableStateOf(loaded.second) }
+    var showPassword by remember(playlist.id) { mutableStateOf(false) }
 
     val needsSource = playlist.type in setOf(
         PlaylistType.URL, PlaylistType.JSON, PlaylistType.INDEX,
