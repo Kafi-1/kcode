@@ -590,6 +590,12 @@ class PlaylistRepository(
         }
     }
 
+    /** Writes provider secrets from a cloud backup into the vault (blank values are skipped). */
+    fun putSecrets(id: Long, password: String?, mac: String?) {
+        if (!password.isNullOrEmpty()) vault.put(passwordKey(id), password)
+        if (!mac.isNullOrEmpty()) vault.put(macKey(id), MacPortalClient.normalizeMac(mac))
+    }
+
     /** Vault-backed accessors for the testers (never log these values). */
     suspend fun passwordFor(playlist: PlaylistEntity): String = secretPassword(playlist)
     fun macFor(playlistId: Long): String? = vault.get(macKey(playlistId))

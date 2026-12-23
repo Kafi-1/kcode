@@ -481,6 +481,7 @@ private fun AccountCard(
     val syncText = when {
         user == null -> "Cloud sync: off"
         cloudProblem != null -> cloudProblem
+        tier != AccountTier.APPROVED -> "Cloud sync: waiting for admin approval (${tier.name})"
         lastSyncAt != null ->
             "Cloud sync: saved " + DateFormat.getTimeFormat(context).format(Date(lastSyncAt))
         else -> "Cloud sync: active"

@@ -202,6 +202,8 @@ fun KafiAppRoot() {
                         val history = container.testHistoryStore.history.first()
                         container.playlistSyncRepository.backupAll(history)
                     }
+            } else if (authUser != null && accountTier != AccountTier.APPROVED) {
+                container.playlistSyncRepository.noteApprovalRequired(accountTier)
             }
         }
 

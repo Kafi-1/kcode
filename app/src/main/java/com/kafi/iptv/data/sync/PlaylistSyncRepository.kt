@@ -4,6 +4,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.SetOptions
 import com.kafi.iptv.data.account.AccountProvider
 import com.kafi.iptv.data.model.AccountTier
 import com.kafi.iptv.data.model.AutoUpdateMode
@@ -68,6 +69,12 @@ class PlaylistSyncRepository(
         return result
     }
 
+    /** Surfaces a clear "waiting for approval" state while auto-sync is skipped. */
+    fun noteApprovalRequired(tier: AccountTier) {
+        _lastSyncError.value =
+            "Approval required — current tier is ${tier.name}; cloud sync unlocks after admin approval"
+    }
+
     /** Full backup of playlists (same as [backupAll], used by the profile action). */
     suspend fun backupPlaylists(): Result<Int> = backupAll()
 
@@ -130,7 +137,7 @@ class PlaylistSyncRepository(
         }
         writes.chunked(BATCH_LIMIT).forEach { chunk ->
             val batch = db.batch()
-            chunk.forEach { (ref, data) -> batch.set(ref, data) }
+            chunk.forEach { (ref, data) -> batch.set(ref, data, SetOptions.merge()) }
             batch.commit().await()
         }
         if (legacyChannelDocs.isNotEmpty()) {
@@ -175,6 +182,13 @@ class PlaylistSyncRepository(
             runCatching {
                 val existing = localByKey[type to name]
                 val id = if (existing != null) {
+                    // Reused local entry: still pull the cloud credentials into
+                    // the vault so a restored MAC/password fills a missing one.
+                    repo.putSecrets(
+                        existing.id,
+                        doc.getString("password"),
+                        doc.getString("mac")
+                    )
                     existing.id
                 } else {
                     val newId = repo.restorePlaylist(
