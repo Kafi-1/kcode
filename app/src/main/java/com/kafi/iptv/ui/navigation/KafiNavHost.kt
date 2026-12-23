@@ -90,6 +90,8 @@ fun KafiAppRoot() {
     val gate by container.remoteConfigRepository.state.collectAsStateWithLifecycle()
     val accountTier by container.accountProvider.tier
         .collectAsStateWithLifecycle(initialValue = AccountTier.GUEST)
+    val accountIsAdmin by container.accountProvider.isAdmin
+        .collectAsStateWithLifecycle(initialValue = false)
     val scope = rememberCoroutineScope()
 
     // Launch splash: wait for stored settings (so the theme is right on the
@@ -187,8 +189,9 @@ fun KafiAppRoot() {
         // change. The short debounce only coalesces bursts (e.g. a bulk import),
         // so a single add lands in Firestore almost immediately. Unapproved
         // tiers stay local-only.
-        LaunchedEffect(settings.autoBackup, authUser?.uid, accountTier) {
-            if (settings.autoBackup && authUser != null && accountTier == AccountTier.APPROVED) {
+        LaunchedEffect(settings.autoBackup, authUser?.uid, accountTier, accountIsAdmin) {
+            val cloudAllowed = accountTier == AccountTier.APPROVED || accountIsAdmin
+            if (settings.autoBackup && authUser != null && cloudAllowed) {
                 // Don't compete with first-frame rendering: let the home screen
                 // settle before the first Firestore backup runs.
                 kotlinx.coroutines.delay(1500)
@@ -202,7 +205,7 @@ fun KafiAppRoot() {
                         val history = container.testHistoryStore.history.first()
                         container.playlistSyncRepository.backupAll(history)
                     }
-            } else if (authUser != null && accountTier != AccountTier.APPROVED) {
+            } else if (authUser != null && !cloudAllowed) {
                 container.playlistSyncRepository.noteApprovalRequired(accountTier)
             }
         }

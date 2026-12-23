@@ -66,6 +66,7 @@ import com.kafi.iptv.R
 import com.kafi.iptv.data.local.entity.ChannelEntity
 import com.kafi.iptv.di.AppContainer
 import com.kafi.iptv.di.appContainer
+import com.kafi.iptv.ui.components.BusyAnimationDialog
 import com.kafi.iptv.ui.components.ChannelListItem
 import com.kafi.iptv.ui.components.EmptyState
 import com.kafi.iptv.util.UriIo
@@ -88,6 +89,7 @@ class EditorViewModel(container: AppContainer, val playlistId: Long) : ViewModel
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val message = MutableStateFlow<String?>(null)
+    val exporting = MutableStateFlow<String?>(null)
 
     val query = MutableStateFlow("")
     val categoryFilter = MutableStateFlow<String?>(null)
@@ -113,15 +115,24 @@ class EditorViewModel(container: AppContainer, val playlistId: Long) : ViewModel
 
     fun export(context: android.content.Context, uri: android.net.Uri, json: Boolean, ids: List<Long>?) =
         viewModelScope.launch {
-            runCatching {
-                val content = when {
-                    ids != null -> repo.exportSelectedM3u(ids)
-                    json -> repo.exportJson(playlistId)
-                    else -> repo.exportM3u(playlistId)
-                }
-                UriIo.writeText(context, uri, content)
-            }.onSuccess { message.value = "Exported" }
-                .onFailure { message.value = "Export failed: ${it.message}" }
+            exporting.value = when {
+                ids != null -> "Saving ${ids.size} selected channels…"
+                json -> "Building JSON playlist…"
+                else -> "Building M3U playlist…"
+            }
+            try {
+                runCatching {
+                    val content = when {
+                        ids != null -> repo.exportSelectedM3u(ids)
+                        json -> repo.exportJson(playlistId)
+                        else -> repo.exportM3u(playlistId)
+                    }
+                    UriIo.writeText(context, uri, content)
+                }.onSuccess { message.value = "Exported" }
+                    .onFailure { message.value = "Export failed: ${it.message}" }
+            } finally {
+                exporting.value = null
+            }
         }
 
     fun clearMessage() { message.value = null }
@@ -142,6 +153,7 @@ fun EditorScreen(
     val channels by vm.channels.collectAsStateWithLifecycle()
     val categories by vm.categories.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
+    val exporting by vm.exporting.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
 
     val query by vm.query.collectAsStateWithLifecycle()
@@ -363,6 +375,12 @@ fun EditorScreen(
             }
         )
     }
+
+    BusyAnimationDialog(
+        visible = exporting != null,
+        title = "Exporting playlist",
+        message = exporting
+    )
 }
 
 @Composable

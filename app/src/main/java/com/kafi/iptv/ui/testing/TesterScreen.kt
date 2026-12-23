@@ -144,6 +144,7 @@ private fun PortalTesterScreen(
     var mac by remember { mutableStateOf("") }
 
     var busy by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var info by remember { mutableStateOf<AccountInfo?>(null) }
     var items by remember { mutableStateOf<Map<TestCategoryType, List<TestItem>>>(emptyMap()) }
@@ -154,6 +155,7 @@ private fun PortalTesterScreen(
     fun login() {
         if (busy) return
         busy = true
+        status = "Connecting…"
         error = null
         info = null
         items = emptyMap()
@@ -166,11 +168,15 @@ private fun PortalTesterScreen(
                     val s = server.trim()
                     val u = username.trim()
                     val p = password
+                    status = "Loading account…"
                     val account = XtreamClient.fetchAccountInfo(s, u, p)
-                    val live = runCatching { XtreamClient.fetchLiveChannels(s, u, p) }.getOrDefault(emptyList())
-                    val vod = runCatching { XtreamClient.fetchVodChannels(s, u, p) }.getOrDefault(emptyList())
-                    val series = runCatching { XtreamClient.fetchSeriesContent(s, u, p, maxSeries = 40) }.getOrNull()
                     info = account
+                    status = "Loading live channels…"
+                    val live = runCatching { XtreamClient.fetchLiveChannels(s, u, p) }.getOrDefault(emptyList())
+                    status = "Loading VOD…"
+                    val vod = runCatching { XtreamClient.fetchVodChannels(s, u, p) }.getOrDefault(emptyList())
+                    status = "Loading series…"
+                    val series = runCatching { XtreamClient.fetchSeriesContent(s, u, p, maxSeries = 40) }.getOrNull()
                     items = mapOf(
                         TestCategoryType.CHANNELS to live.map {
                             TestItem(it.name, it.streamUrl, it.logoUrl, it.category)
@@ -185,9 +191,17 @@ private fun PortalTesterScreen(
                 } else {
                     val portalIn = portal.trim()
                     val macIn = mac.trim()
+                    status = "Connecting to portal…"
                     val account = MacPortalClient.fetchAccountInfo(portalIn, macIn)
-                    val sections = MacPortalClient.fetchAllSections(portalIn, macIn)
                     info = account
+                    status = "Loading live channels…"
+                    val loaded = java.util.concurrent.ConcurrentHashMap<String, Int>()
+                    val sections = MacPortalClient.fetchAllSections(portalIn, macIn) { section, count ->
+                        loaded[section.label] = count
+                        scope.launch {
+                            status = loaded.entries.joinToString(" · ") { "${it.key}: ${it.value}" }
+                        }
+                    }
                     fun convert(section: MacPortalClient.Section): List<TestItem> =
                         sections[section]?.channels.orEmpty().map { ch ->
                             val cmd = ch.extraAttrs["cmd"].orEmpty().removePrefix("ffmpeg ").trim()
@@ -210,6 +224,7 @@ private fun PortalTesterScreen(
             } catch (t: Throwable) {
                 error = t.message ?: "Login failed"
             }
+            status = ""
             busy = false
         }
     }
@@ -258,6 +273,24 @@ private fun PortalTesterScreen(
                     CircularProgressIndicator(modifier = Modifier.size(22.dp), color = MaterialTheme.colorScheme.onPrimary)
                 } else {
                     Text("Login & Load", fontWeight = FontWeight.Bold)
+                }
+            }
+
+            if (busy && status.isNotBlank()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        color = MaterialTheme.colorScheme.primary,
+                        strokeWidth = 2.dp
+                    )
+                    Text(
+                        status,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
 

@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -77,6 +78,7 @@ import com.kafi.iptv.data.prefs.AppSettings
 import com.kafi.iptv.data.prefs.ThemeMode
 import com.kafi.iptv.di.AppContainer
 import com.kafi.iptv.di.appContainer
+import com.kafi.iptv.ui.components.BusyAnimationDialog
 import com.kafi.iptv.ui.components.SectionHeader
 import com.kafi.iptv.work.AutoUpdateScheduler
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -105,6 +107,8 @@ class SettingsViewModel(container: AppContainer) : ViewModel() {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), authRepo.currentUser)
     val tier = accountProvider.tier
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AccountTier.GUEST)
+    val isAdmin = accountProvider.isAdmin
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
     val cloudError = authRepo.cloudError
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
     val syncError = syncRepo.lastSyncError
@@ -114,6 +118,7 @@ class SettingsViewModel(container: AppContainer) : ViewModel() {
     val lastSyncAt = syncRepo.lastSyncAt
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
     val busy = MutableStateFlow(false)
+    val busyAction = MutableStateFlow<String?>(null)
     val message = MutableStateFlow<String?>(null)
 
     fun setTheme(mode: ThemeMode) = viewModelScope.launch { settingsRepo.setThemeMode(mode) }
@@ -137,32 +142,47 @@ class SettingsViewModel(container: AppContainer) : ViewModel() {
 
     fun verifyAccount() = viewModelScope.launch {
         busy.value = true
-        runCatching { accountProvider.refresh() }
-        message.value = "Account tier: ${accountProvider.tier.first().name}"
-        busy.value = false
+        busyAction.value = "Checking account tier…"
+        try {
+            runCatching { accountProvider.refresh() }
+            message.value = "Account tier: ${accountProvider.tier.first().name}"
+        } finally {
+            busyAction.value = null
+            busy.value = false
+        }
     }
 
     fun backupNow() = viewModelScope.launch {
         busy.value = true
-        val history = testStore.history.first()
-        syncRepo.backupAll(history)
-            .onSuccess { message.value = "Backup complete ($it playlists)" }
-            .onFailure { message.value = "Backup failed: ${it.message}" }
-        busy.value = false
+        busyAction.value = "Backing up playlists…"
+        try {
+            val history = testStore.history.first()
+            syncRepo.backupAll(history)
+                .onSuccess { message.value = "Backup complete ($it playlists)" }
+                .onFailure { message.value = "Backup failed: ${it.message}" }
+        } finally {
+            busyAction.value = null
+            busy.value = false
+        }
     }
 
     fun restore() = viewModelScope.launch {
         busy.value = true
-        syncRepo.restoreAll()
-            .onSuccess { message.value = "Restored $it playlists" }
-            .onFailure {
-                message.value = if (it.message?.contains("Approval", true) == true) {
-                    "Approval required — pending admin approval"
-                } else {
-                    "Restore failed: ${it.message}"
+        busyAction.value = "Restoring playlists from cloud…"
+        try {
+            syncRepo.restoreAll()
+                .onSuccess { message.value = "Restored $it playlists" }
+                .onFailure {
+                    message.value = if (it.message?.contains("Approval", true) == true) {
+                        "Approval required — pending admin approval"
+                    } else {
+                        "Restore failed: ${it.message}"
+                    }
                 }
-            }
-        busy.value = false
+        } finally {
+            busyAction.value = null
+            busy.value = false
+        }
     }
 
     fun clearHistory() = viewModelScope.launch {
@@ -195,11 +215,13 @@ fun SettingsScreen(
     val settings by vm.settings.collectAsStateWithLifecycle()
     val user by vm.user.collectAsStateWithLifecycle()
     val tier by vm.tier.collectAsStateWithLifecycle()
+    val isAdmin by vm.isAdmin.collectAsStateWithLifecycle()
     val cloudError by vm.cloudError.collectAsStateWithLifecycle()
     val syncError by vm.syncError.collectAsStateWithLifecycle()
     val accountError by vm.accountError.collectAsStateWithLifecycle()
     val lastSyncAt by vm.lastSyncAt.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
+    val busyAction by vm.busyAction.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     var epgUrl by remember { mutableStateOf("") }
@@ -246,6 +268,7 @@ fun SettingsScreen(
                 AccountCard(
                     user = user,
                     tier = tier,
+                    isAdmin = isAdmin,
                     cloudProblem = cloudProblem,
                     lastSyncAt = lastSyncAt,
                     busy = busy,
@@ -277,7 +300,15 @@ fun SettingsScreen(
                         enabled = !busy && user != null,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(Icons.Filled.CloudUpload, null, modifier = Modifier.size(18.dp))
+                        if (busy && busyAction?.startsWith("Backing") == true) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        } else {
+                            Icon(Icons.Filled.CloudUpload, null, modifier = Modifier.size(18.dp))
+                        }
                         Spacer(Modifier.size(6.dp))
                         Text(stringResource(R.string.backup_now))
                     }
@@ -286,7 +317,15 @@ fun SettingsScreen(
                         enabled = !busy && user != null,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(Icons.Filled.CloudDownload, null, modifier = Modifier.size(18.dp))
+                        if (busy && busyAction?.startsWith("Restoring") == true) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        } else {
+                            Icon(Icons.Filled.CloudDownload, null, modifier = Modifier.size(18.dp))
+                        }
                         Spacer(Modifier.size(6.dp))
                         Text(stringResource(R.string.restore_cloud))
                     }
@@ -450,12 +489,19 @@ fun SettingsScreen(
             item(key = "footer") { AppFooter(Modifier.padding(top = 8.dp)) }
         }
     }
+
+    BusyAnimationDialog(
+        visible = busyAction != null,
+        title = busyAction.orEmpty(),
+        message = "Please wait — this can take a few seconds"
+    )
 }
 
 @Composable
 private fun AccountCard(
     user: AuthUser?,
     tier: AccountTier,
+    isAdmin: Boolean,
     cloudProblem: String?,
     lastSyncAt: Long?,
     busy: Boolean,
@@ -478,10 +524,11 @@ private fun AccountCard(
         cloudProblem != null -> MaterialTheme.colorScheme.error
         else -> Color(0xFF2E7D32)
     }
+    val cloudAllowed = tier == AccountTier.APPROVED || isAdmin
     val syncText = when {
         user == null -> "Cloud sync: off"
         cloudProblem != null -> cloudProblem
-        tier != AccountTier.APPROVED -> "Cloud sync: waiting for admin approval (${tier.name})"
+        !cloudAllowed -> "Cloud sync: waiting for admin approval (${tier.name})"
         lastSyncAt != null ->
             "Cloud sync: saved " + DateFormat.getTimeFormat(context).format(Date(lastSyncAt))
         else -> "Cloud sync: active"

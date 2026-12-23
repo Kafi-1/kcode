@@ -21,6 +21,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -62,6 +63,7 @@ import com.kafi.iptv.data.model.AccountTier
 import com.kafi.iptv.di.AppContainer
 import com.kafi.iptv.di.appContainer
 import com.kafi.iptv.ui.components.AppFooter
+import com.kafi.iptv.ui.components.BusyAnimationDialog
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
@@ -80,6 +82,7 @@ class ProfileViewModel(private val container: AppContainer) : ViewModel() {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val message = MutableStateFlow<String?>(null)
     val busy = MutableStateFlow(false)
+    val busyAction = MutableStateFlow<String?>(null)
 
     fun signInAnonymously() = doAuth { auth.signInAnonymously() }
     fun signInWithEmail(email: String, password: String) = doAuth { auth.signInWithEmail(email, password) }
@@ -118,26 +121,41 @@ class ProfileViewModel(private val container: AppContainer) : ViewModel() {
 
     fun backup() = viewModelScope.launch {
         busy.value = true
-        container.playlistSyncRepository.backupPlaylists()
-            .onSuccess { message.value = "Backed up $it playlists" }
-            .onFailure { message.value = it.message ?: "Backup failed" }
-        busy.value = false
+        busyAction.value = "Backing up playlists to cloud…"
+        try {
+            container.playlistSyncRepository.backupPlaylists()
+                .onSuccess { message.value = "Backed up $it playlists" }
+                .onFailure { message.value = it.message ?: "Backup failed" }
+        } finally {
+            busyAction.value = null
+            busy.value = false
+        }
     }
 
     fun clearMessage() { message.value = null }
 
     private fun doAuth(block: suspend () -> Result<AuthUser>) = viewModelScope.launch {
         busy.value = true
-        block()
-            .onSuccess { message.value = "Signed in" }
-            .onFailure { message.value = it.message ?: "Auth failed" }
-        busy.value = false
+        busyAction.value = "Signing in…"
+        try {
+            block()
+                .onSuccess { message.value = "Signed in" }
+                .onFailure { message.value = it.message ?: "Auth failed" }
+        } finally {
+            busyAction.value = null
+            busy.value = false
+        }
     }
 
     private fun doAuthUnit(block: suspend () -> Result<Unit>) = viewModelScope.launch {
-        block()
-            .onSuccess { message.value = "Reset email sent" }
-            .onFailure { message.value = it.message ?: "Failed" }
+        busyAction.value = "Sending reset email…"
+        try {
+            block()
+                .onSuccess { message.value = "Reset email sent" }
+                .onFailure { message.value = it.message ?: "Failed" }
+        } finally {
+            busyAction.value = null
+        }
     }
 }
 
@@ -153,6 +171,7 @@ fun ProfileScreen(onBack: () -> Unit) {
     val tier by vm.tier.collectAsStateWithLifecycle()
     val playlists by vm.playlistCount.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
+    val busyAction by vm.busyAction.collectAsStateWithLifecycle()
     val messageFlow by vm.message.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
 
@@ -393,12 +412,30 @@ fun ProfileScreen(onBack: () -> Unit) {
                     onClick = { vm.backup() },
                     enabled = !busy && user != null,
                     modifier = Modifier.fillMaxWidth()
-                ) { Text(stringResource(R.string.backup_playlists)) }
+                ) {
+                    if (busy && busyAction?.startsWith("Backing") == true) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(Modifier.size(8.dp))
+                        Text("Backing up…")
+                    } else {
+                        Text(stringResource(R.string.backup_playlists))
+                    }
+                }
             }
 
             AppFooter()
         }
     }
+
+    BusyAnimationDialog(
+        visible = busyAction != null,
+        title = busyAction.orEmpty(),
+        message = "Please wait — this can take a few seconds"
+    )
 }
 
 @Composable

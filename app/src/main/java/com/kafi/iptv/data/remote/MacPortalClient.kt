@@ -5,7 +5,9 @@ import com.kafi.iptv.data.model.ParsedChannel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -58,8 +60,12 @@ object MacPortalClient {
         val endpoint: String,
         val mac: String,
         val token: String,
-        val cookies: String = ""
+        val cookies: String = "",
+        val profile: JSONObject? = null
     )
+
+    /** Last endpoint that handshook successfully for a portal+MAC input. */
+    private val endpointCache = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     /** Accepts `00:1A:79:..`, `00-1a-79-..` or `001A79..` and returns `AA:BB:CC:DD:EE:FF`. */
     fun normalizeMac(mac: String): String {
@@ -91,20 +97,26 @@ object MacPortalClient {
     suspend fun fetchAllSections(
         input: String,
         mac: String,
-        maxPerSection: Int = 5000
+        maxPerSection: Int = 5000,
+        onProgress: ((Section, Int) -> Unit)? = null
     ): Map<Section, SectionContent> = withContext(Dispatchers.IO) {
         val session = handshake(input, normalizeMac(mac))
             ?: error("Failed to handshake with Stalker portal — check portal URL, MAC authorization and network reachability")
-        Section.entries.associateWith { section ->
-            runCatching { fetchSectionInternal(session, section, maxPerSection) }
-                .getOrDefault(SectionContent(emptyList(), emptyList()))
+        val result = LinkedHashMap<Section, SectionContent>()
+        for (section in Section.entries) {
+            result[section] = runCatching {
+                fetchSectionInternal(session, section, maxPerSection) { count ->
+                    onProgress?.invoke(section, count)
+                }
+            }.getOrDefault(SectionContent(emptyList(), emptyList()))
         }
+        result
     }
 
     suspend fun fetchAccountInfo(input: String, mac: String): AccountInfo = withContext(Dispatchers.IO) {
         val session = handshake(input, normalizeMac(mac))
             ?: error("Failed to handshake with Stalker portal — check portal URL, MAC authorization and network reachability")
-        val profile = getProfile(session) ?: error("Profile request failed")
+        val profile = session.profile ?: getProfile(session) ?: error("Profile request failed")
         val mainInfo = getMainInfo(session)
 
         fun field(key: String): String =
@@ -153,16 +165,49 @@ object MacPortalClient {
 
     // ---- protocol steps --------------------------------------------------
 
+    private fun cacheKey(input: String, mac: String): String =
+        input.trim().trimEnd('/').lowercase() + "|" + mac
+
+    /**
+     * Handshake races every candidate endpoint concurrently with the short
+     * handshake timeout; a portal that lives under a non-default path used to
+     * cost 30s per wrong candidate (minutes total) before failing. The winning
+     * endpoint is cached so follow-up calls hit it first.
+     */
     private suspend fun handshake(input: String, mac: String): Session? {
-        for (endpoint in candidateLoadUrls(input)) {
-            handshakeAt(endpoint, mac)?.let { return it }
+        val candidates = candidateLoadUrls(input)
+        if (candidates.isEmpty()) return null
+        val key = cacheKey(input, mac)
+        endpointCache[key]?.takeIf { it in candidates }?.let { cached ->
+            handshakeAt(cached, mac)?.let { return it }
+            endpointCache.remove(key)
         }
-        return null
+        return coroutineScope {
+            val channel = Channel<Session?>(Channel.UNLIMITED)
+            val jobs = candidates.map { endpoint ->
+                launch {
+                    val session = runCatching { handshakeAt(endpoint, mac) }.getOrNull()
+                    channel.trySend(session)
+                }
+            }
+            var found: Session? = null
+            for (i in candidates.indices) {
+                val session = channel.receive()
+                if (session != null) {
+                    found = session
+                    endpointCache[key] = session.endpoint
+                    break
+                }
+            }
+            jobs.forEach { it.cancel() }
+            channel.close()
+            found
+        }
     }
 
     private suspend fun handshakeAt(endpoint: String, mac: String): Session? = runCatching {
         val url = "$endpoint?type=stb&action=handshake&token=&prehash=false&JsHttpRequest=1-xml"
-        val resp = HttpClientProvider.get(url, baseHeaders(mac, endpoint))
+        val resp = HttpClientProvider.getQuick(url, baseHeaders(mac, endpoint))
         val json = parseJson(resp.body) ?: return@runCatching null
         val js = json.optJSONObject("js")
         val token = js?.optString("token").orEmpty()
@@ -173,20 +218,18 @@ object MacPortalClient {
             .mapNotNull { it.substringBefore(';').trim().takeIf { c -> c.contains('=') } }
             .distinct()
             .joinToString("; ")
-        val session = Session(endpoint, mac, token, cookies)
+        val base = Session(endpoint, mac, token, cookies)
         // Real MAG clients always authorize the token via get_profile before
         // listing anything. Portals that skip this reject the later requests.
-        authorize(session)
-        session
+        base.copy(profile = authorize(base))
     }.getOrNull()
 
     /** Calls get_profile to bind the handshake token to the MAC session. */
-    private suspend fun authorize(session: Session) {
-        runCatching {
-            val url = "${session.endpoint}?type=stb&action=get_profile&hd=1&token=${session.token}&JsHttpRequest=1-xml"
-            HttpClientProvider.getString(url, authHeaders(session))
-        }
-    }
+    private suspend fun authorize(session: Session): JSONObject? = runCatching {
+        val url = "${session.endpoint}?type=stb&action=get_profile&hd=1&token=${session.token}&JsHttpRequest=1-xml"
+        val json = parseJson(HttpClientProvider.getQuick(url, authHeaders(session)).body) ?: return@runCatching null
+        json.optJSONObject("js") ?: json
+    }.getOrNull()
 
     private suspend fun fetchSectionInternal(
         session: Session,
@@ -310,7 +353,7 @@ object MacPortalClient {
         runCatching {
             val action = if (section == Section.LIVE) "get_genres" else "get_categories"
             val url = "${session.endpoint}?type=${section.type}&action=$action&token=${session.token}&JsHttpRequest=1-xml"
-            val json = parseJson(HttpClientProvider.getString(url, authHeaders(session))) ?: return@runCatching emptyList()
+            val json = parseJson(HttpClientProvider.getQuick(url, authHeaders(session)).body) ?: return@runCatching emptyList()
             val arr = json.optJSONObject("js")?.let { jsArrayOrWrapped(it) } ?: jsArrayOrWrapped(json)
             (0 until arr.length()).mapNotNull { i ->
                 val g = arr.optJSONObject(i) ?: return@mapNotNull null
@@ -404,7 +447,7 @@ object MacPortalClient {
             val result = runCatching {
                 val url = "$endpoint?type=${section.type}&action=create_link&cmd=${URLEncoder.encode(cleaned, "UTF-8")}" +
                     "&series=&forced_storage=0&disable_ad=0&download=0&token=${session.token}&JsHttpRequest=1-xml"
-                val json = parseJson(HttpClientProvider.getString(url, authHeaders(session))) ?: return@runCatching null
+                val json = parseJson(HttpClientProvider.getQuick(url, authHeaders(session)).body) ?: return@runCatching null
                 val js = json.optJSONObject("js")
                 val raw = js?.optString("cmd").orEmpty()
                     .ifBlank { js?.optString("StreamingURL").orEmpty() }
@@ -420,13 +463,13 @@ object MacPortalClient {
 
     private suspend fun getProfile(session: Session): JSONObject? = runCatching {
         val url = "${session.endpoint}?type=stb&action=get_profile&hd=1&token=${session.token}&JsHttpRequest=1-xml"
-        val json = parseJson(HttpClientProvider.getString(url, authHeaders(session))) ?: return@runCatching null
+        val json = parseJson(HttpClientProvider.getQuick(url, authHeaders(session)).body) ?: return@runCatching null
         json.optJSONObject("js") ?: json
     }.getOrNull()
 
     private suspend fun getMainInfo(session: Session): JSONObject? = runCatching {
         val url = "${session.endpoint}?type=account_info&action=get_main_info&token=${session.token}&JsHttpRequest=1-xml"
-        val json = parseJson(HttpClientProvider.getString(url, authHeaders(session))) ?: return@runCatching null
+        val json = parseJson(HttpClientProvider.getQuick(url, authHeaders(session)).body) ?: return@runCatching null
         json.optJSONObject("js") ?: json
     }.getOrNull()
 

@@ -4,6 +4,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.SetOptions
 import com.kafi.iptv.data.account.AccountProvider
 import com.kafi.iptv.data.model.AccountTier
@@ -69,6 +70,25 @@ class PlaylistSyncRepository(
         return result
     }
 
+    private suspend fun cloudAllowed(tier: AccountTier): Boolean =
+        tier == AccountTier.APPROVED || accountProvider.isAdmin.first()
+
+    /** Turns terse Firestore codes into actionable messages for the UI. */
+    private fun Throwable.cloudMessage(): IllegalStateException {
+        val message = when ((this as? FirebaseFirestoreException)?.code) {
+            FirebaseFirestoreException.Code.PERMISSION_DENIED ->
+                "Cloud permission denied — account must be APPROVED and App Check must allow this build"
+            FirebaseFirestoreException.Code.UNAVAILABLE ->
+                "Cloud unreachable — check your internet connection and retry"
+            FirebaseFirestoreException.Code.DEADLINE_EXCEEDED ->
+                "Cloud request timed out — retry"
+            FirebaseFirestoreException.Code.RESOURCE_EXHAUSTED ->
+                "Cloud quota exceeded — wait a moment and retry"
+            else -> message ?: "Cloud sync failed"
+        }
+        return IllegalStateException(message)
+    }
+
     /** Surfaces a clear "waiting for approval" state while auto-sync is skipped. */
     fun noteApprovalRequired(tier: AccountTier) {
         _lastSyncError.value =
@@ -86,7 +106,7 @@ class PlaylistSyncRepository(
         val uid = requireUid()
         accountProvider.refresh()
         val tier = accountProvider.tier.first()
-        if (tier != AccountTier.APPROVED) {
+        if (!cloudAllowed(tier)) {
             error("Approval required — current tier is ${tier.name}; backup unlocks after admin approval")
         }
         val db = FirebaseFirestore.getInstance()
@@ -146,7 +166,7 @@ class PlaylistSyncRepository(
             }
         }
         count
-    }.also { record(it) }
+    }.recoverCatching { throw it.cloudMessage() }.also { record(it) }
 
     /**
      * Restores all backed-up playlists into the local DB. Requires an APPROVED
@@ -157,7 +177,7 @@ class PlaylistSyncRepository(
         val uid = requireUid()
         accountProvider.refresh()
         val tier = accountProvider.tier.first()
-        if (tier != AccountTier.APPROVED) {
+        if (!cloudAllowed(tier)) {
             error("Approval required — current tier is ${tier.name}; approve this account in the admin panel")
         }
         val db = FirebaseFirestore.getInstance()
@@ -216,7 +236,7 @@ class PlaylistSyncRepository(
             error("Restored $restored playlist(s); $failed failed (${failures.joinToString().take(120)})")
         }
         restored
-    }.also { record(it) }
+    }.recoverCatching { throw it.cloudMessage() }.also { record(it) }
 
     /** Reads one page of remote metadata, ordered by name. */
     suspend fun pullPlaylists(
@@ -230,7 +250,7 @@ class PlaylistSyncRepository(
             .limit(pageSize)
         if (!startAfterName.isNullOrBlank()) query = query.startAfter(startAfterName)
         query.get().await().documents.map { it.data.orEmpty() }
-    }
+    }.recoverCatching { throw it.cloudMessage() }
 
     private companion object {
         /** Firestore caps a batch at 500 writes; leave headroom. */

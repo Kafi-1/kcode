@@ -68,6 +68,7 @@ import com.kafi.iptv.data.model.AutoUpdateMode
 import com.kafi.iptv.data.model.PlaylistType
 import com.kafi.iptv.di.AppContainer
 import com.kafi.iptv.di.appContainer
+import com.kafi.iptv.ui.components.BusyAnimationDialog
 import com.kafi.iptv.util.UriIo
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -387,6 +388,16 @@ fun AddPlaylistScreen(
             Spacer(Modifier.height(24.dp))
         }
     }
+
+    BusyAnimationDialog(
+        visible = busy,
+        title = stringResource(R.string.importing),
+        message = if (progress > 0) {
+            stringResource(R.string.importing_progress, progress)
+        } else {
+            "Please wait — fetching playlist data…"
+        }
+    )
 }
 
 @Composable

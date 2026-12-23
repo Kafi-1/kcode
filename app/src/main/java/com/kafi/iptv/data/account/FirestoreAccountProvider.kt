@@ -28,6 +28,9 @@ class FirestoreAccountProvider : AccountProvider {
     private val _tier = MutableStateFlow(AccountTier.GUEST)
     override val tier: StateFlow<AccountTier> = _tier.asStateFlow()
 
+    private val _isAdmin = MutableStateFlow(false)
+    override val isAdmin: StateFlow<Boolean> = _isAdmin.asStateFlow()
+
     // Verification is granted separately for the Testing Center and for the
     // Stream Finder. Requests are recorded on the account doc for the panel.
     private val _testerAccess = MutableStateFlow(false)
@@ -89,15 +92,18 @@ class FirestoreAccountProvider : AccountProvider {
     }
 
     override suspend fun refresh() {
-        val uid = runCatching { FirebaseAuth.getInstance().currentUser?.uid }.getOrNull()
+        val user = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull()
+        val uid = user?.uid
         if (uid.isNullOrBlank()) {
             _tier.value = AccountTier.GUEST
+            _isAdmin.value = false
             _testerAccess.value = false
             _finderAccess.value = false
             _testerRequested.value = false
             _finderRequested.value = false
             return
         }
+        _isAdmin.value = checkAdmin(user)
         runCatching {
             val snap = FirebaseFirestore.getInstance()
                 .collection(COLLECTION)
@@ -105,7 +111,25 @@ class FirestoreAccountProvider : AccountProvider {
                 .get()
                 .await()
             if (snap.exists()) applySnapshot(snap)
-        }
+        }.onFailure { err ->
+            _lastError.value = when ((err as? FirebaseFirestoreException)?.code) {
+                FirebaseFirestoreException.Code.PERMISSION_DENIED ->
+                    "Cloud access denied — check Firestore rules and App Check registration"
+                FirebaseFirestoreException.Code.UNAVAILABLE ->
+                    "Cloud unreachable — check your internet connection"
+                else -> err.message ?: "Account sync failed"
+            }
+        }.onSuccess { _lastError.value = null }
+    }
+
+    /** Mirrors the Firestore rule's admin check: allowlisted email or admin claims. */
+    private suspend fun checkAdmin(user: com.google.firebase.auth.FirebaseUser?): Boolean {
+        if (user == null) return false
+        if (user.email.equals(ADMIN_EMAIL, ignoreCase = true)) return true
+        return runCatching {
+            val token = user.getIdToken(false).await()
+            token.claims?.let { it["admin"] == true || it["role"] == "admin" } ?: false
+        }.getOrDefault(false)
     }
 
     /**
@@ -224,5 +248,6 @@ class FirestoreAccountProvider : AccountProvider {
 
     private companion object {
         const val COLLECTION = "accounts"
+        const val ADMIN_EMAIL = "me@kafi.dev.bd"
     }
 }

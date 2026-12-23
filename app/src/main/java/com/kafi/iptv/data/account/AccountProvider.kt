@@ -13,6 +13,10 @@ import kotlinx.coroutines.flow.asStateFlow
  */
 interface AccountProvider {
     val tier: Flow<AccountTier>
+
+    /** True for admin accounts (email allowlist or custom claims) that bypass APPROVED gating. */
+    val isAdmin: Flow<Boolean> get() = kotlinx.coroutines.flow.flowOf(false)
+
     suspend fun refresh() {}
 }
 
